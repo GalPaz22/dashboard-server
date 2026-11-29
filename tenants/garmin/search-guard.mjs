@@ -200,8 +200,27 @@ function bandAnswer(wanted, bands) {
 /* ------------------------------------------------------------------ heart-rate straps */
 
 // "רצועת דופק" also matched watches sold "with a silicone strap" and trainer bundles that include a strap.
-const HEART_STRAP_QUERY = /^(רצועה|רצועת|רצועות)( ניטור| מד)? (דופק|חזה)( |$)/;
+const HEART_STRAP_QUERY = /^((רצועה|רצועת|רצועות|חגורה|חגורת)( ניטור| מד)? (דופק|חזה)( |$)|חגורה$)/;
 export const isHeartStrap = (p) => (p.categories || []).some((c) => /רצועות דופק/.test(c)) || /^(רצועת דופק|hrm)/i.test(String(p.title || '').trim());
+
+/* ------------------------------------------------------------------ what the store says a word means (29.11.2026) */
+
+// "Bicep" is the Cirqa arm strap; "venu sq 2" is a shopper who wants a square watch, which today is the Venu X1.
+const ARM_STRAP_QUERY = /^(biceps?|(רצועה|רצועת|רצועות) (ל)?זרוע( (ל)?(cirqa|סירקה))?|(cirqa|סירקה) (biceps?|זרוע))$/;
+const OLD_SQUARE_QUERY = /^((garmin|גארמין|גרמין) )?(venu|וניו|ווניו) ?(sq|סקוור)( ?2)?( music)?$/;
+
+function meant(typed, visible) {
+  const title = (p) => String(p.title || '');
+  if (ARM_STRAP_QUERY.test(typed)) {
+    const arm = visible.filter((p) => /^רצועת זרוע.*cirqa/i.test(title(p))), bands = visible.filter((p) => /^צמיד.*cirqa/i.test(title(p)));
+    return arm.length || bands.length ? answer('store-meaning', [...inStockFirst(arm), ...inStockFirst(bands)]) : null;
+  }
+  if (OLD_SQUARE_QUERY.test(typed) && !visible.some((p) => /venu.{0,4}sq/i.test(title(p)) && p.stockStatus === 'instock')) {
+    const x1 = visible.filter((p) => /venu.{0,4}x1/i.test(title(p)) && !/רצועה|band|strap/i.test(title(p)));
+    return x1.length ? answer('store-meaning', inStockFirst(x1)) : null;
+  }
+  return null;
+}
 
 /* ------------------------------------------------------------------ the guard */
 
@@ -212,6 +231,8 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
   if (typeof query !== 'string' || !query.trim() || query.length > 300 || !Array.isArray(products)) return engine();
   const visible = products.filter((p) => sellable(p, profile));
   const typed = normalize(query);
+  const intended = meant(typed, visible);
+  if (intended) return intended;
   // A product's own title (autocomplete pick, a name pasted from the site) is the engine's title match.
   if (visible.some((p) => normalize(p.title) === typed)) return engine();
   // A title that carries every word typed: the shopper may well mean that product ("מעמד תיקון" is not a repair request).
@@ -232,8 +253,11 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
     return answer('service-query', [], 'זו שאלת שירות. כדאי לפנות לשירות הלקוחות של גארמין ישראל.');
   }
   if (HEART_STRAP_QUERY.test(typed)) {
-    const result = await engine(), straps = result.matches.filter(isHeartStrap);
-    return straps.length ? { ...result, matches: straps, total: straps.length } : result;
+    const result = await engine(), found = result.matches.filter(isHeartStrap);
+    if (found.length) return { ...result, matches: found, total: found.length };
+    // The engine answered with watches sold "with a strap" and no heart-rate strap at all ("רצועת מד דופק", 29.11).
+    const straps = visible.filter(isHeartStrap);
+    return straps.length ? answer('store-meaning', inStockFirst(straps)) : result;
   }
   const wanted = parseBandQuery(query);
   if (!wanted) return engine();

@@ -29,7 +29,8 @@ export function adaptRow(row){
   // Hidden as the studio imports it: the store's own flag, "not in store", or a catalog visibility of "hidden".
   hidden:row.hidden===true||row.notInStore===true||row.catalog_visibility==='hidden',
   categories:strings(row.categories?.length?row.categories:row.category),tags:[...new Set([...strings(row.tags),...strings(row.siteTags)])],
-  description:String(row.description||row.short_description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
+  // Style and script blocks go with their contents: new product pages open with a long <style> block.
+  description:String(row.description||row.short_description||'').replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
 }
 // Enriched snapshot cards with live commercial fields; new products are processed with the same profile. seen collects
 // the ids of the live rows the cards cover.
