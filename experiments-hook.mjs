@@ -97,7 +97,27 @@ async function getCached(kind, redisClient, apiKey, redisKeyPrefix) {
 }
 
 const getActiveExperiments = (redisClient, apiKey) => getCached("experiments", redisClient, apiKey, "experiments:active");
-const getActiveRules = (redisClient, apiKey) => getCached("rules", redisClient, apiKey, "rules:active");
+// Mongo is the durable source shared by the dashboard and the search engine.
+// Redis rule keys expire after 120s and Studio can run without a Redis connection.
+// Read by database ownership, so dashboard and storefront sibling API keys agree.
+async function getActiveRules(redisClient, apiKey, tenantDb) {
+  if (!tenantDb?.client || !tenantDb.databaseName) return getCached("rules", redisClient, apiKey, "rules:active");
+  const cacheKey = `rules-db:${tenantDb.databaseName}`;
+  const cached = inProcessCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < IN_PROCESS_TTL_MS) return cached.data;
+  try {
+    const rows = await tenantDb.client.db("control_plane").collection("rules")
+      .find({ dbName: tenantDb.databaseName, status: "active" }, { projection: { _id: 1, condition: 1, patch: 1 }, maxTimeMS: 3000 })
+      .limit(2001).toArray();
+    if (rows.length > 2000) throw Error("Too many active merchandising rules");
+    const data = rows.map(rule => ({ id: String(rule._id), condition: rule.condition, patch: rule.patch }));
+    inProcessCache.set(cacheKey, { at: Date.now(), data });
+    return data;
+  } catch (err) {
+    console.error("[rules] Mongo read failed; falling back to published rules:", err?.message);
+    return getCached("rules", redisClient, apiKey, "rules:active");
+  }
+}
 
 /**
  * Rule-based cross-category association ("show cognac on 'brandy'"). Resolves
@@ -243,7 +263,7 @@ export async function applyExperimentVariant(store, sessionId, query, tenantDb, 
 export async function applyPermanentRules(store, query, tenantDb, redisClient, now = new Date(), { record = true } = {}) {
   try {
     if (!store?.apiKey) return store;
-    const rules = await getActiveRules(redisClient, store.apiKey);
+    const rules = await getActiveRules(redisClient, store.apiKey, tenantDb);
     if (!rules.length) return store;
 
     let patched = store;
