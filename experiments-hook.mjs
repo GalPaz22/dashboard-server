@@ -106,17 +106,24 @@ async function getActiveRules(redisClient, apiKey, tenantDb) {
   const cached = inProcessCache.get(cacheKey);
   if (cached && Date.now() - cached.at < IN_PROCESS_TTL_MS) return cached.data;
   try {
-    const rows = await tenantDb.client.db("control_plane").collection("rules")
-      .find({ dbName: tenantDb.databaseName, status: "active" }, { projection: { _id: 1, condition: 1, patch: 1 }, maxTimeMS: 3000 })
-      .limit(2001).toArray();
-    if (rows.length > 2000) throw Error("Too many active merchandising rules");
-    const data = rows.map(rule => ({ id: String(rule._id), condition: rule.condition, patch: rule.patch }));
-    inProcessCache.set(cacheKey, { at: Date.now(), data });
-    return data;
+    return await refreshPermanentRules(tenantDb);
   } catch (err) {
     console.error("[rules] Mongo read failed; falling back to published rules:", err?.message);
     return getCached("rules", redisClient, apiKey, "rules:active");
   }
+}
+
+// Used by the authenticated dashboard publication endpoint to refresh this
+// instance immediately; other search instances re-read within 15 seconds.
+export async function refreshPermanentRules(tenantDb) {
+  if (!tenantDb?.client || !tenantDb.databaseName) throw Error("Missing tenant database");
+  const rows = await tenantDb.client.db("control_plane").collection("rules")
+    .find({ dbName: tenantDb.databaseName, status: "active" }, { projection: { _id: 1, condition: 1, patch: 1 }, maxTimeMS: 3000 })
+    .limit(2001).toArray();
+  if (rows.length > 2000) throw Error("Too many active merchandising rules");
+  const data = rows.map(rule => ({ id: String(rule._id), condition: rule.condition, patch: rule.patch }));
+  inProcessCache.set(`rules-db:${tenantDb.databaseName}`, { at: Date.now(), data });
+  return data;
 }
 
 /**
@@ -293,3 +300,4 @@ export function recordSessionAlias(tenantDb, oldSessionId, newSessionId) {
       .catch((err) => console.error("[experiments] session alias failed:", err?.message));
   });
 }
+
