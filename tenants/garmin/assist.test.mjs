@@ -1,7 +1,7 @@
 // The client's cases of 29.11.2026.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalGarminQuery, serviceTopics, productIntent, isManualQuestion, garminAssist } from './assist.mjs';
+import { canonicalGarminQuery, serviceTopics, productIntent, isManualQuestion, garminAssist, refinement } from './assist.mjs';
 import { findManuals, manualAnswer, parseManualPage, createManuals } from './knowledge.mjs';
 import { guardGarminSearch } from './search-guard.mjs';
 import { rankGarmin, dropIdLists, runAgent } from '../../concierge.mjs';
@@ -146,4 +146,37 @@ test('a service answer may end in words, with its page buttons and no forced car
   const result = await runAgent({ messages: [{ role: 'user', parts: [{ text: 'x' }] }], ctx: { store: { dbName: 'garmin' }, textOnly: true, shown: new Map([['1', {}]]) }, onEvent: (e) => events.push(e), modelClient });
   assert.equal(result.stopped, 'STOP');
   assert.equal(result.usage.rounds, 1);
+});
+
+test('a short reply narrows what was asked before: "XL" after a watch strap stays a watch strap', async () => {
+  const band = (id, name) => ({ id, name, price: 149, stockStatus: 'instock', category: ['רצועות לשעון גרמין'] });
+  const rows = [
+    band(1, 'רצועה Quick Release Bands (20 mm)'), band(2, 'רצועה Quick Release Bands (20 mm) Black'), band(3, 'רצועה Quick Release Bands (22 mm)'),
+    { id: 4, name: 'רצועת דופק HRM-600™ M-XL', price: 530, stockStatus: 'instock', category: ['רצועות דופק'] },
+    { id: 5, name: 'שעון ספורט - vívoactive® 6 שחור', price: 1140, stockStatus: 'instock', category: ['שעונים'] },
+  ];
+  const find = async ({ name }) => rows.filter((p) => name.test(p.name));
+  const run = (text, context = []) => garminAssist({ text, context }, { find });
+  const ids = (found) => found.products.map((p) => p.id);
+
+  assert.deepEqual(ids(await run('Vivo 6 רצועה')), [1, 2]);
+  const xl = await run('XL', ['Vivo 6 רצועה']);
+  assert.equal(xl.kind, 'narrow');
+  assert.deepEqual(ids(xl), [1, 2]);
+  assert.match(xl.facts, /לא לרצועת דופק/);
+  assert.deepEqual(ids(await run('שחורה', ['XL', 'Vivo 6 רצועה'])), [2]);
+  assert.deepEqual(ids(await run('רצועה שחורה', ['Vivo 6 רצועה'])), [2]);
+  // The same size after a heart-rate strap is the heart-rate strap.
+  assert.deepEqual(ids(await run('XL', ['רצועת דופק'])), [4]);
+  assert.deepEqual(ids(await run('דופק', ['רצועת'])), [4]);
+  // A strap conversation without a watch asks for it instead of guessing.
+  const unknown = await run('XL', ['רצועה']);
+  assert.equal(unknown.textOnly, true);
+  assert.deepEqual(ids(unknown), []);
+  // Anything else keeps its context as a note; a model name or a first message is not a short reply.
+  const cheaper = await run('זול יותר', ['שעוני טריאתלון']);
+  assert.equal(cheaper.noteOnly, true);
+  assert.match(cheaper.facts, /שעוני טריאתלון/);
+  assert.equal(refinement('Forerunner 265'), null);
+  assert.equal(await run('XL'), null);
 });

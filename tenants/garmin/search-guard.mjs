@@ -31,7 +31,7 @@ export const isForeignCode = (query) => {
 
 /* ------------------------------------------------------------------ watch bands */
 
-const BAND_WORD = /^ו?(רצועה|רצועות|רצועת|strap|straps|band|bands)$/;
+const BAND_WORD = /^ו?(רצועה|רצועות|רצועת|רצוע|strap|straps|strep|band|bands)$/;
 const SYSTEM_WORDS = { quickfit: 'quickfit', ultrafit: 'ultrafit', quickrelease: 'quickrelease' };
 // Other things that are called a strap, or a request for a watch that comes with one.
 const NOT_WATCH_BAND = /דופק|חזה|hrm|שינה|index|אינדקס|cirqa|סירקה|bundle|באנדל|mount|מתקן|תושבת|זרוע|מטען|טעינה|charg|cable|כבל|צמיד|vivosmart|מגן|screen|(^| )(עם|with)( |$)|^(שעון|watch) (?!band|strap)/;
@@ -47,13 +47,13 @@ const FAMILIES = {
 };
 const familyOf = (word) => Object.keys(FAMILIES).find((f) => FAMILIES[f].test(word)) || null;
 const GENERIC = /^(garmin|גארמין|גרמין|גרמן|שעון|שעוני|שעונים|לשעון|לשעוני|לשעונים|של|ל|עבור|להחלפה|החלפה|חלופית|חלופיות|חלופי|חלופה|נוספת|watch|for|replacement|spare|original|מקורית|מקורי|סדרת|לסדרת|pro|פרו|sapphire|ספיר|solar|סולר|סולאר|amoled|music|mm|ממ|מ|רוחב|ברוחב|בצבע|צבע)$/;
-const MATERIALS = [
+export const MATERIALS = [
   { words: /^(titanium|metal|bracelet|טיטניום|טיטאניום|מתכת|מתכתית)$/, title: /titanium|bracelet|טיטניום|מתכת/i },
   { words: /^(leather|עור|מעור)$/, title: /leather|עור/i },
   { words: /^(nylon|fabric|ניילון|בד|אריג)$/, title: /nylon|ultrafit|jacquard|ניילון/i },
   { words: /^(silicone|סיליקון)$/, title: /silicone|סיליקון/i },
 ];
-const COLOURS = [
+export const COLOURS = [
   ['black', 'שחור|שחורה'], ['white', 'לבן|לבנה'], ['red', 'אדום|אדומה'], ['blue', 'כחול|כחולה|תכלת'], ['green', 'ירוק|ירוקה'],
   ['gr[ae]y', 'אפור|אפורה'], ['yellow', 'צהוב|צהובה'], ['orange', 'כתום|כתומה'], ['pink', 'ורוד|ורודה'], ['purple|orchid', 'סגול|סגולה'],
   ['brown|chestnut', 'חום|חומה'], ['mint|spearmint', 'מנטה'], ['moss|olive', 'זית'], ['navy', 'נייבי'], ['gold', 'זהב'],
@@ -62,6 +62,8 @@ const COLOURS = [
 
 const prepare = (query) => normalize(query).replace(/[|./+_*#]/g, ' ')
   .replace(/quick ?fit/g, 'quickfit').replace(/ultra ?fit/g, 'ultrafit').replace(/quick ?release/g, 'quickrelease')
+  // "Vivo 6" is the vívoactive 6: no other vivo watch has that number.
+  .replace(/(^| )(ל)?(vivo|ויוו|וויוו) ?6(?= |$)/g, '$1vivoactive 6')
   .replace(/vivo ?activ(e)?/g, 'vivoactive').replace(/(^| )ויוו אקטיב( |$)/g, '$1vivoactive$2')
   .replace(/(venu|venus|fenix|forerunner|instinct|vivoactive|enduro|lily|quatix|tactix|quickfit|ultrafit|וניו|פניקס|פיניקס)(?=\d)/g, '$1 ')
   .replace(/(\d)(?=mm|ממ)/g, '$1 ').replace(/\s+/g, ' ').trim();

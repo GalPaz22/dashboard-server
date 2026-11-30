@@ -1,7 +1,7 @@
 // What Garmin Israel told us its shoppers mean, resolved before the model runs: service questions get the store's own
 // facts and page links; product words the search read wrongly ("Bicep", "venu sq 2", "Ciriqa", "UltraFit 22",
 // "מחשב צלילה") get the products themselves. From the store's review of 29.11.2026.
-import { parseBandQuery, bandsFor, bandSpec, isWatchBand } from './search-guard.mjs';
+import { parseBandQuery, bandsFor, bandSpec, isWatchBand, COLOURS, MATERIALS } from './search-guard.mjs';
 import { TOPICS, PAGES, manualAnswer } from './knowledge.mjs';
 
 /* ------------------------------------------------------------------ spellings */
@@ -148,40 +148,167 @@ async function dive(find, now) {
   };
 }
 
-// Bands asked by width, system or material without a watch ("UltraFit Nylon Straps 22"), and a watch named in a
-// conversation about bands ("יש לי את האינסטינקט 2").
-async function bandChoice(text, context, find) {
-  const own = parseBandQuery(text);
-  const aboutBands = context.some((t) => parseBandQuery(t) || /רצוע|strap/i.test(t || ''));
+// The watch a shopper named, with or without a band word ("יש לי את האינסטינקט 2", "לפניקס 7").
+const watchIn = (text) => {
   const named = parseBandQuery(`רצועה ${String(text || '').replace(/(^| )(לה|ה)(?=פ|א|ו|פור)/g, '$1')}`);
-  const watch = named?.family ? named : null;
-  const wanted = own && !own.family ? (watch || own) : aboutBands && watch ? watch : null;
-  if (!wanted) return null;
-  if (!wanted.family && !wanted.width && !wanted.system) return null;
-  const rows = (await find({ name: /רצועה|רצועת|strap|quickfit|quick release|lily/i })).filter((p) => isWatchBand(title(p)));
-  const [stock, out] = split(rows);
-  const page = link('watch-bands', 'כל הרצועות לשעוני Garmin', 'https://www.garmin.co.il/product-category/accessories-for-garmin-watches/garmin-bands/', null);
-  const label = { quickfit: 'QuickFit', quickrelease: 'Quick Release', lily: 'Lily' };
+  return named?.family ? named : null;
+};
+const isBandTalk = (text) => !!parseBandQuery(text)
+  || (/רצוע|strap|strep|(?<![a-z])bands?(?![a-z])/i.test(text || '') && !/cirqa|heart|armband/.test(productIntent(text) || '') && !/שינה|index/i.test(text || ''));
+
+const BANDS_PAGE = () => link('watch-bands', 'כל הרצועות לשעוני Garmin', 'https://www.garmin.co.il/product-category/accessories-for-garmin-watches/garmin-bands/', null);
+const SYSTEM_NAME = { quickfit: 'QuickFit', quickrelease: 'Quick Release', lily: 'Lily' };
+// The ones in the colour or material asked for, when there are such; otherwise all of them, and the reply says so.
+const preferred = (list, wanted) => {
+  const notes = [];
+  let kept = list;
+  for (const [asked, test, what] of [
+    [wanted.colours?.length, (p) => wanted.colours.some((c) => c.title.test(p.name)), 'בצבע'],
+    [wanted.material, (p) => wanted.material.title.test(p.name), 'בחומר'],
+  ]) {
+    if (!asked) continue;
+    const only = kept.filter(test);
+    if (only.length) kept = only; else notes.push(`אין כרגע במלאי רצועה מתאימה ${what} שביקש: אמור זאת, והצג את אלה שכן מתאימות.`);
+  }
+  return { kept, notes };
+};
+// One of each width in turn: a series with two widths must not fill the list with one of them.
+const everyWidth = (list) => {
+  const groups = new Map();
+  for (const p of list) { const w = bandSpec(p.name).width; if (!groups.has(w)) groups.set(w, []); groups.get(w).push(p); }
+  const lists = [...groups.entries()].sort(([a], [b]) => a - b).map(([, group]) => group), out = [];
+  for (let i = 0; out.length < list.length; i++) for (const group of lists) if (group[i]) out.push(group[i]);
+  return out;
+};
+const bandRows = async (find) => split((await find({ name: /רצועה|רצועת|strap|quickfit|quick release|lily/i })).filter((p) => isWatchBand(title(p))));
+
+/** Bands for what is known: the watch decides which fit; without one, the width or system asked for. */
+async function bandsOffer(wanted, find) {
+  const [stock, out] = await bandRows(find);
   if (wanted.family) {
     const fits = bandsFor(wanted);
     if (!fits) return null;
-    const match = stock.filter((p) => { const s = bandSpec(p.name); return fits.some(([system, width]) => s.system === system && s.width === width); });
-    const takes = fits.map(([s, w]) => `${label[s]} ${w} מ"מ`).join(' או ');
+    const match = stock.filter((p) => { const s = bandSpec(p.name); return fits.some(([system, width]) => s.system === system && s.width === width && (!wanted.width || width === wanted.width)); });
+    const takes = fits.map(([s, w]) => `${SYSTEM_NAME[s]} ${w} מ"מ`).join(' או ');
+    const { kept, notes } = preferred(match, wanted);
+    if (new Set(kept.map((p) => bandSpec(p.name).width)).size > 1) notes.push('יש יותר מרוחב אחד: אמור איזה רוחב מתאים לאיזה גודל ושאל איזה דגם בדיוק יש ללקוח.');
     return {
-      facts: `לשעון שהלקוח ציין מתאימות רצועות ${takes}. ${match.length ? 'הצג רק את הרצועות האלה; אל תציע רוחב אחר ואל תציע שעון חדש.' : 'אין כרגע רצועה כזו במלאי באתר: אמור זאת, הפנה לעמוד הרצועות או לסניף, ואל תציע רוחב אחר ולא שעון חדש.'}`,
-      products: match.slice(0, 10), soldOut: [], pages: [page], textOnly: !match.length,
+      facts: [`לשעון שהלקוח ציין מתאימות רצועות ${takes}. ${match.length ? 'הצג רק רצועות מהרשימה; אל תציע רוחב אחר, אל תציע שעון חדש ואל תשאל אם התכוון לשעון.' : 'אין כרגע רצועה כזו במלאי באתר: אמור זאת, הפנה לעמוד הרצועות או לסניף, ואל תציע רוחב אחר ולא שעון חדש.'}`, ...notes].join(' '),
+      products: everyWidth(kept).slice(0, 10), soldOut: [], pages: [BANDS_PAGE()], textOnly: !match.length,
     };
   }
   const bySystem = (p) => { const s = bandSpec(p.name); return wanted.system === 'ultrafit' ? s.ultrafit : !wanted.system || s.system === wanted.system; };
   const exact = stock.filter((p) => bySystem(p) && (!wanted.width || bandSpec(p.name).width === wanted.width));
-  if (exact.length) return { facts: 'אלה הרצועות שבמלאי שמתאימות לבקשה. הרוחב תלוי בדגם השעון: שאל איזה שעון יש ללקוח.', products: exact.slice(0, 10), soldOut: [], pages: [page] };
+  if (exact.length) {
+    const { kept, notes } = preferred(exact, wanted);
+    return { facts: ['אלה הרצועות שבמלאי שמתאימות לבקשה. הרוחב תלוי בדגם השעון: שאל איזה שעון יש ללקוח.', ...notes].join(' '), products: kept.slice(0, 10), soldOut: [], pages: [BANDS_PAGE()] };
+  }
   const sameSystem = wanted.system ? stock.filter(bySystem) : [], sameWidth = wanted.width ? stock.filter((p) => bandSpec(p.name).width === wanted.width) : [];
   const widths = [...new Set([...sameSystem, ...out.filter(bySystem)].map((p) => bandSpec(p.name).width).filter(Boolean))].sort((a, b) => a - b);
   const asked = [wanted.system && { ultrafit: 'UltraFit', quickfit: 'QuickFit', quickrelease: 'Quick Release' }[wanted.system], wanted.width && `${wanted.width} מ"מ`].filter(Boolean).join(' ');
   return {
     facts: `אין באתר כרגע רצועת ${asked} במלאי.${wanted.system && widths.length ? ` רצועות ${asked.split(' ')[0]} קיימות ברוחב ${widths.join(', ')} מ"מ בלבד.` : ''} אמור זאת, הצג את מה שברשימה והסבר במה הוא שונה, ושאל איזה שעון יש ללקוח. אל תציע שעון חדש.`,
-    products: [...sameSystem.slice(0, 5), ...sameWidth.slice(0, 5)], soldOut: [], pages: [page], textOnly: !sameSystem.length && !sameWidth.length,
+    products: [...sameSystem.slice(0, 5), ...sameWidth.slice(0, 5)], soldOut: [], pages: [BANDS_PAGE()], textOnly: !sameSystem.length && !sameWidth.length,
   };
+}
+
+// Bands asked by width, system or material, with the watch named now or earlier ("UltraFit Nylon Straps 22",
+// "רצועה שחורה" after "רצועה ל-Venu 3"), and a watch named in a conversation about bands.
+async function bandChoice(text, context, find) {
+  const own = parseBandQuery(text);
+  const aboutBands = context.some(isBandTalk);
+  const watch = watchIn(text) || (own && aboutBands && !own.width && !own.system ? context.map(watchIn).find(Boolean) : null);
+  const wanted = own ? (own.family ? own : watch ? { ...own, family: watch.family, model: watch.model, size: watch.size } : own)
+    : aboutBands && watch ? watch : null;
+  if (!wanted) return null;
+  if (!wanted.family && !wanted.width && !wanted.system) return null;
+  return bandsOffer(wanted, find);
+}
+
+/* ------------------------------------------------------------------ short answers */
+
+// "XL", "שחור", "22 מ״מ", "זול יותר": a reply that narrows what was already asked and names no product of its own.
+// Read alone, "XL" after a watch-strap search was answered with a heart-rate strap in size M-XL (29.11).
+const LARGE = /^(xl|xxl|l|l[\/-]xl|large|long|גדול|גדולה|ארוך|ארוכה)$/;
+const SMALL = /^(xxs|xs|s|xs[\/-]s|s[\/-]m|small|short|קטן|קטנה|קצר|קצרה)$/;
+const MIDDLE = /^(m|m[\/-]l|m[\/-]xl|medium|בינוני|בינונית)$/;
+const CHEAP = /^(זול|זולה|זולים|זולות|בזול)$/;
+const DEARER = /^(יקר|יקרה|איכותי|איכותית)$/;
+const FILLER = /^(מידה|במידה|מידת|גודל|בגודל|צבע|בצבע|רוחב|ברוחב|אורך|באורך|mm|את|ה|אני|צריך|צריכה|רוצה|מחפש|מחפשת|יש|רק|בבקשה|כן|לא|של|עם|ב|ל|יד|ליד|לי|אפשר|זה|הכוונה|יותר|הכי|משהו|אחד|אחת|size|color)$/;
+
+export function refinement(text) {
+  const words = clean(text).replace(/(^| )מ ?מ(?= |$)/g, '$1mm').replace(/(\d)(mm)/g, '$1 mm').split(' ').filter(Boolean);
+  if (!words.length || words.length > 6) return null;
+  const asked = { size: null, colours: [], material: null, width: null, price: null };
+  let found = false;
+  for (const word of words) {
+    const bare = word.replace(/^[הוב](?=[א-ת]{3})/, '');
+    const is = (pattern) => pattern.test(word) || pattern.test(bare);
+    const colour = COLOURS.find((c) => is(c.words)), material = MATERIALS.find((m) => is(m.words));
+    if (is(LARGE)) asked.size = 'large';
+    else if (is(SMALL)) asked.size = 'small';
+    else if (is(MIDDLE)) asked.size = 'middle';
+    else if (is(CHEAP)) asked.price = 'cheap';
+    else if (is(DEARER)) asked.price = 'dear';
+    else if (/^(14|18|20|22|24|26)$/.test(word)) asked.width = Number(word);
+    else if (colour) asked.colours.push(colour);
+    else if (material) asked.material = material;
+    else if (FILLER.test(word)) continue;
+    else return null;
+    found = true;
+  }
+  return found ? asked : null;
+}
+
+// The size as the store writes it in a product's name.
+const SIZED = { large: /L-XL|M-XL|Long(?![a-z])|ארוכה/, small: /S-M|XS-S|Short|קצרה/, middle: /S-M|M-XL/ };
+const bySize = (list, size) => (size ? list.filter((p) => SIZED[size].test(p.name)) : []);
+const byPrice = (list, price) => (price ? [...list].sort((a, b) => (price === 'cheap' ? 1 : -1) * ((a.price || 0) - (b.price || 0))) : list);
+
+// What the reply narrows: the newest earlier text that is more than a short answer itself.
+const topicOf = (context) => context.find((t) => t && !refinement(t) && !/^(כן|לא|תודה|אוקיי|ok|okay)$/i.test(String(t).trim()));
+// A conversation about bands may have gone on to name the watch ("יש לי את האינסטינקט 2").
+const bandTopic = (context) => {
+  for (const t of context) {
+    if (refinement(t)) continue;
+    if (isBandTalk(t)) return t;
+    if (!watchIn(t)) return null;
+  }
+  return null;
+};
+
+async function narrow(text, asked, context, find) {
+  const said = `"${String(text).trim()}"`;
+  const strapTopic = bandTopic(context);
+  const topic = strapTopic || topicOf(context);
+  if (!topic) return null;
+  const lead = `${said} היא תשובה קצרה שמצמצמת את מה שהלקוח כבר ביקש: "${topic}". ענה רק בהקשר הזה ואל תעבור לסוג מוצר אחר.`;
+  const intent = productIntent(topic);
+  if (intent === 'heart-strap' || intent?.startsWith('cirqa')) {
+    const base = intent === 'heart-strap' ? await heartStraps(find) : await cirqa(intent, find);
+    const sized = bySize(base.products, asked.size), coloured = preferred(sized.length ? sized : base.products, { colours: asked.colours });
+    const missing = asked.size && !sized.length ? ' אין במלאי את המידה שביקש: אמור זאת והצג את מה שכן יש, עם המידות.' : '';
+    return { ...base, kind: 'narrow', facts: `${lead} ${base.facts}${missing} ${coloured.notes.join(' ')}`.trim(), products: byPrice(coloured.kept, asked.price) };
+  }
+  if (strapTopic) {
+    const watch = [text, ...context].map(watchIn).find(Boolean);
+    const own = parseBandQuery(strapTopic) || {};
+    const wanted = {
+      ...own, ...(watch ? { family: watch.family, model: watch.model, size: watch.size } : {}),
+      width: asked.width || own.width || null, colours: asked.colours.length ? asked.colours : own.colours || [], material: asked.material || own.material || null,
+    };
+    if (!wanted.family && !wanted.width && !wanted.system) {
+      return { kind: 'narrow', facts: `${lead} מדובר ברצועה לשעון. כדי להתאים צריך לדעת איזה שעון Garmin יש ללקוח: שאל על כך בלבד.`, products: [], soldOut: [], pages: [BANDS_PAGE()], textOnly: true };
+    }
+    const offer = await bandsOffer(wanted, find);
+    if (!offer) return null;
+    const sized = bySize(offer.products, asked.size);
+    const size = !asked.size ? ''
+      : sized.length ? ` יש רצועות באורך או במידה שביקש: הצג אותן קודם.`
+        : ' זו מידה לרצועת השעון, לא לרצועת דופק. בשמות הרצועות המתאימות באתר לא מצוינת מידה כזו: אמור זאת בפשטות, הצג את הרצועות שמתאימות לשעון והמלץ למדוד בסניף. אל תמציא היקף יד או אורך.';
+    return { ...offer, kind: 'narrow', facts: `${lead} ${offer.facts}${size}`, products: byPrice(sized.length ? sized : offer.products, asked.price) };
+  }
+  return { kind: 'narrow', facts: `${lead} חפש את אותו סוג מוצר עם התוספת הזו; אם אין כזה, אמור זאת בפשטות.`, products: [], soldOut: [], pages: [], noteOnly: true };
 }
 
 // Asked for and not sold at all. The model, told only that, still filled the screen with trainer bikes and pedals.
@@ -215,6 +342,13 @@ export async function garminAssist({ text, context = [] }, { find, now = Date.no
   let intent = productIntent(text);
   // "Bicep" and then "Circa": the second word names the product whose arm strap they asked for.
   if (intent === 'cirqa' && context.slice(0, 2).some((t) => productIntent(t) === 'cirqa-armband')) intent = 'cirqa-armband';
+  // "רצועת" and then "דופק".
+  if (!intent && /^(ה)?(דופק|חזה)$/.test(clean(text)) && /רצוע|חגור|strap/.test(clean(context[0] || ''))) intent = 'heart-strap';
+  const asked = !intent && refinement(text);
+  if (asked) {
+    const narrowed = await narrow(text, asked, context, find);
+    if (narrowed) return { textOnly: false, ...narrowed };
+  }
   let found = null;
   if (intent?.startsWith('cirqa')) found = await cirqa(intent, find);
   else if (intent === 'bracelet') found = context.some((t) => /cirqa/i.test(canonicalGarminQuery(t))) ? await cirqa('cirqa', find) : await bracelet(find);

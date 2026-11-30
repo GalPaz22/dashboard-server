@@ -557,6 +557,16 @@ export async function searchCatalog(args, ctx) {
     }
   }
 
+  // A short reply ("XL") narrowed an earlier request: the products that fit it are known, and a catalog search for
+  // the reply's own words would answer with another kind of product.
+  if (ctx.narrowed) {
+    return {
+      query: asked, in_stock_only: true, total_matched: ctx.narrowed.length, returned: ctx.narrowed.length, lexical_matches: ctx.narrowed.length,
+      note: "These are the only products that fit what the shopper asked for. Do not offer another kind of product.",
+      products: ctx.narrowed,
+    };
+  }
+
   if (asked && isGarmin(ctx.store)) {
     const bands = await garminCompatibleBands(canonicalGarminQuery(asked), args, ctx);
     if (bands) return bands;
@@ -1187,6 +1197,8 @@ async function assistFor(ctx, text, context) {
 
 function assistBlock(assist) {
   const parts = [`<store_facts>\n${assist.facts}\n</store_facts>`];
+  // Context alone ("this short reply narrows the earlier request"): the ordinary tools answer it.
+  if (assist.noteOnly) return parts[0];
   if (assist.products.length) parts.push(`<products>\n${serializeToolResult({ products: assist.products })}\n</products>`);
   parts.push(assist.textOnly
     ? "ענה מתוך store_facts בלבד, בקצרה ובדיוק, בלי לחפש בקטלוג ובלי להציג מוצרים."
@@ -3015,6 +3027,7 @@ export function mountConcierge(app, deps) {
       rememberShown(ctx, assist);
       addLinks(ctx, assist.pages);
       ctx.textOnly = assist.textOnly;
+      if (assist.kind === "narrow" && !assist.noteOnly) ctx.narrowed = assist.products;
     }
     if (compared) { ctx.comparison = compareCtx.comparison; rememberShown(ctx, { products: ctx.comparison.products }); }
     const signal = { aborted: false, onAbort: null };
