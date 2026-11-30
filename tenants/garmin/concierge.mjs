@@ -21,7 +21,9 @@ export function looksLikeGarminSku(query) {
 // A search that asks for a service, not a product. 10–11.11.2026: "טרייד אין" was answered "אנחנו לא מציעים שירות
 // טרייד אין" twice, "החלפת סוללה" with "אין אצלנו שירות החלפת סוללות", each followed by unrelated watches.
 // "הנחה" is left out on purpose: "שעון בהנחה" is a product search.
-const SERVICE_QUERY = /טרייד|trade[\s-]?in|החלפת (סוללה|סוללות|בטריה|בטרייה)|עדכון (שעון|תוכנה|גרסה)|תיקון|תקלה|מעבדה|אחריות|שובר|buy\s?me|משלוח|החזרה|החזרת|שירות לקוחות|neuro\s?brave|nuro\s?brave|חבילה טיפולית|תוכנית טיפולים/i;
+// 11.11: one shopper searched a Hebrew manual for the fēnix 9 Pro five times ("חוברת הדרכה בעברית...", "הוראות הפעלה")
+// and was offered watches each time; "מעקב שירות" got a pickup-service product.
+const SERVICE_QUERY = /חוברת הדרכה|הוראות (הפעלה|שימוש)|מדריך (למשתמש|שימוש|הפעלה)|user manual|מעקב (שירות|תיקון|הזמנה|משלוח)|טרייד|trade[\s-]?in|החלפת (סוללה|סוללות|בטריה|בטרייה)|עדכון (שעון|תוכנה|גרסה)|תיקון|תקלה|מעבדה|אחריות|שובר|buy\s?me|משלוח|החזרה|החזרת|שירות לקוחות|neuro\s?brave|nuro\s?brave|חבילה טיפולית|תוכנית טיפולים/i;
 // A plain family / model search ("פוראנר", "פיניקס 8", "fenix 8 47mm", "גארמין venu"): the shopper knows what they want and
 // the grid answers it, so the concierge never opens on it, even when the Hebrew spelling does not literally match the
 // English product title. Every word must be a series name (English or a common Hebrew spelling), a model number / size,
@@ -143,5 +145,8 @@ Cirqa™ הוא צמיד הבריאות החדש של Garmin, ללא מסך ול
 מגני מסך לשעונים ולמחשבונים לא נמכרים באתר, אבל אפשר להתקין אותם באחת מחנויות הרשת בפריסה ארצית.
 בנושא שאין עליו מידע (טרייד אין, שוברי BuyMe, תוכניות NeuroBrave, הנחות לארגונים, מועד חזרה למלאי) אל תאמר שהשירות קיים או שאינו קיים: אמור שכדאי לשאול את שירות הלקוחות. אל תמציא מדיניות, טלפון או מחיר.
 כתובות אינטרנט לא נכתבות בתשובה: כפתורי הקישור מוצגים ללקוח מתחתיה.
+
+### קוטר שהלקוח ציין
+כשהלקוח מציין קוטר ("40mm", "42 מ״מ"), הצע רק דגמים שהקוטר שלהם רחוק ממנו עד 2 מ״מ, וציין את הקוטר של כל אחד. אם אין כאלה, אמור זאת לפני שאתה מציע גודל אחר; אל תציג 45 או 46 מ״מ כקוטר קטן.
 `;
 }
