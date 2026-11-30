@@ -86,14 +86,17 @@ export function createSearchService(products, client, generate, {ttlMs=600000,ma
       // (other cakes; products naming the shopper's words first), then the catalog's closest products. No model call,
       // so a short answer stays fast. Opt-in per tenant (catalogSearchRules.minResults).
       const minimum=Number(client.hookData?.catalogSearchRules?.minResults)||0;
-      if(result.matches.length&&result.matches.length<minimum&&result.plan?.strategy!=='identifier'&&!result.metadata?.closestFallback&&visible.length>result.matches.length){
+      if(result.matches.length&&result.matches.length<minimum&&result.plan?.strategy!=='identifier'&&visible.length>result.matches.length){
         const have=new Set(result.matches.map(p=>p.id)),terms=normalize(key).split(/\s+/).filter(t=>t.length>=2&&!/^sx(?:guard|avoid)0/.test(t)),room=12-result.matches.length;
         const mark=reason=>p=>({...p,matchQuality:'alternative',alternativeReason:reason,missingRequirements:['לא אומתה התאמה לכל פרטי הבקשה']});
         // A broad department (more than 3% of the shop) says nothing about the product.
         const broad=Math.max(40,visible.length*0.03),weight=new Map();
         for(const p of result.matches)for(const c of new Set(p.categories||[])){const n=categorySize.get(c)||0;if(n&&n<=broad)weight.set(c,Math.max(weight.get(c)||0,1/n));}
-        const siblings=weight.size?visible.filter(p=>!have.has(p.id)).map(p=>{const own=[...new Set(p.categories||[])].reduce((s,c)=>s+(weight.get(c)||0),0),title=normalize(p.title);return {p,score:own>0?terms.filter(t=>title.includes(t)).length+own:0};})
-          .filter(x=>x.score>0).sort((a,b)=>b.score-a.score||(b.p.popularity||0)-(a.p.popularity||0)||String(a.p.id).localeCompare(String(b.p.id))):[];
+        // A broad shared department still counts when the title names one of the shopper's words ("כרובית אורגנית" → cauliflowers in ירקות).
+        const shared=new Set(result.matches.flatMap(p=>p.categories||[]));
+        const siblings=visible.filter(p=>!have.has(p.id)).map(p=>{const cats=[...new Set(p.categories||[])],own=cats.reduce((s,c)=>s+(weight.get(c)||0),0),title=normalize(p.title),words=terms.filter(t=>title.includes(t)).length;
+          return {p,score:own>0?words+own:words&&cats.some(c=>shared.has(c))?words:0};})
+          .filter(x=>x.score>0).sort((a,b)=>b.score-a.score||(b.p.popularity||0)-(a.p.popularity||0)||String(a.p.id).localeCompare(String(b.p.id)));
         const extra=distinctProducts(siblings,room).map(({p})=>mark('מוצר מאותה מחלקה כמו התוצאות שנמצאו.')(p));
         if(result.matches.length+extra.length<minimum){
           const near=await closest(key,{...result,matches:[]},false);
