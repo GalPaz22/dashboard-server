@@ -18,8 +18,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { AsyncLocalStorage } from 'async_hooks';
 import {mountExperimentPublication} from './experiment-publication.mjs';
+import {mountRulePublication} from './rule-publication.mjs';
 import { applyExperimentVariant, applyPermanentRules, recordSessionAlias } from './experiments-hook.mjs';
 import { mountConcierge, conciergeSearchTrigger } from './concierge.mjs';
+import { linkSessionIdentity } from './session-identity.mjs';
+import { createIdentityWebhook } from './identity-webhook.mjs';
 import { liveConciergeSettings } from './concierge-settings.mjs';
 import { searchBeautics } from './tenants/beautics/search.mjs';
 import { storefrontResponse } from './tenants/beautics/response.mjs';
@@ -41,6 +44,7 @@ const garminRoutes=createGarminRoutes({getDb:async()=> (await getMongoClient()).
 import {createSemantixTenants} from './tenants/semantix-registry.mjs';
 import {createV2SearchLogger} from './search-logging.mjs';
 import {createLearnedRewrites} from './learned-rewrites.mjs';
+import {startRestockWatch} from './restock-watch.mjs';
 const semantixTenants=createSemantixTenants({getDb:async name=>(await getMongoClient()).db(name),merchandise:merchandiseV2});
 const learnedRewrites=createLearnedRewrites({getDb:async name=>(await getMongoClient()).db(name)});
 
@@ -2729,7 +2733,7 @@ app.use(bodyParser.json({ limit: '1mb' }));
 // array) search responses have nowhere else to carry the signal.
 app.use(cors({
   origin: "*",
-  allowedHeaders: ["Content-Type", "X-API-Key", "X-Demo-Db"],
+  allowedHeaders: ["Content-Type", "X-API-Key", "X-Demo-Db", "X-Semantix-Staff"],
   exposedHeaders: ["X-Concierge-Trigger", "X-Concierge-Conversation", "X-Concierge-Display"],
 }));
 
@@ -3068,6 +3072,7 @@ async function getStoreConfigByApiKey(apiKey) {
       // /concierge/*. The optional settings below are read from the top level
       // first, falling back to credentials.
       conciergeEnabled: userDoc.concierge === true,
+      bundleVisitors: Array.isArray(userDoc.bundleVisitors) ? userDoc.bundleVisitors.slice(0, 50) : [], // Mano Vino sale popup composer, apart from the concierge rollout
       conciergeRollout: userDoc.conciergeRollout || null, // chat beside the results with no search trigger: tenants/steimatzky/concierge.mjs
       conciergeAutoOpen: (userDoc.conciergeAutoOpen ?? userDoc.credentials?.conciergeAutoOpen) !== false, // false → widget shows an invitation pill instead of fading open
       conciergeContext: userDoc.conciergeContext || userDoc.credentials?.conciergeContext || "",          // merchant's own description of the shop, for the system prompt
@@ -3232,6 +3237,7 @@ app.use((req, res, next) => {
 });
 
 mountExperimentPublication(app,{getClient:getMongoClient,getRedis:()=>redisReady?redisClient:null});
+mountRulePublication(app,{getClient:getMongoClient});
 
 // ───────────────────────────────────────────────────────────────────────────
 // Special-label stamping
@@ -17566,7 +17572,8 @@ app.post("/search-to-cart", async (req, res) => {
     const { dbName } = store;
     const { document } = req.body;
     
-    console.log(`[SEARCH-TO-CART] Incoming document:`, JSON.stringify(document));
+    // Customer details stay out of the logs.
+    console.log(`[SEARCH-TO-CART] Incoming document:`, JSON.stringify(document?.customer ? { ...document, customer: "[redacted]" } : document));
     
     // Updated validation - checkout events don't require product_id.
     // search_query is NOT required: most real events have no search behind them
@@ -17772,6 +17779,13 @@ app.post("/search-to-cart", async (req, res) => {
     };
 
     console.log(`[SEARCH-TO-CART] Checking for duplicates within timestamp range: ${thirtyMinutesAgo.toISOString()} to ${thirtyMinutesFromNow.toISOString()} for query: ${enhancedDocument.search_query}`);
+
+    // A completed order names its customer (billing email, first name, phone): tie them to the session, so its
+    // searches and concierge conversations show who it was. Before the duplicate check: a resent order still links.
+    if (document.event_type === 'checkout_completed' && normalizedSessionId && document.customer) {
+      linkSessionIdentity(db, normalizedSessionId, document.customer, { source: 'order', user_id: document.user_id || null, order_id: document.order_id || null })
+        .catch((err) => console.warn('[SEARCH-TO-CART] identity link failed:', err.message));
+    }
 
     const existingDocument = hasTrackingEventId(enhancedDocument) ? null : await targetCollection.findOne(queryForExisting);
     if (existingDocument) {
@@ -18483,7 +18497,7 @@ app.get("/search-index-config", async (req, res) => {
 app.get("/health", async (req, res) => {
   const health = {
     revision: process.env.RENDER_GIT_COMMIT || process.env.RAILWAY_GIT_COMMIT_SHA || null,
-    features: { querySearchLayouts: true, weeklyReviewV1: true, experimentPublication: true },
+    features: { querySearchLayouts: true, queryLayoutDatabases: ['yashas-wood', 'manoVino'], weeklyReviewV1: true, experimentPublication: true },
     status: 'healthy',
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
@@ -20461,6 +20475,14 @@ const server = app.listen(PORT, async () => {
   }, 2 * 60 * 1000);
   }
   
+  // Back-in-stock flags on shopper profiles (restock-watch.mjs). Off unless RESTOCK_WATCH_STORES lists store databases.
+  startRestockWatch({
+    stores: process.env.RESTOCK_WATCH_STORES,
+    getDb: async name => (await getMongoClient()).db(name),
+    productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
+      .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products',
+  });
+
   // 🎯 MEMORY MANAGEMENT: Monitor and log memory usage every 30 minutes
   setInterval(() => {
     const memUsage = process.memoryUsage();
@@ -21477,6 +21499,13 @@ app.get("/product-clicks-by-query", async (req, res) => {
  *   note_attributes: [{ name: "session_id", value: "sess-xxxxx" }]
  * - This can be added via Shopify checkout customization or cart attributes
  */
+
+// Order/customer webhook for stores without a plugin of ours (Mano Vino): ties the customer to the session id the
+// order form carried. Private per-store secret (users.identityWebhookSecret); see identity-webhook.mjs.
+app.post("/webhooks/identity", express.json({ limit: '1mb' }), createIdentityWebhook({
+  getUser: async (apiKey) => (await connectToMongoDB(mongodbUri)).db("users").collection("users").findOne({ apiKey }, { projection: { dbName: 1, identityWebhookSecret: 1 } }),
+  getDb: async (dbName) => (await connectToMongoDB(mongodbUri)).db(dbName),
+}));
 
 app.post("/webhooks/shopify/order-created", express.json({ limit: '10mb' }), async (req, res) => {
   const requestId = Math.random().toString(36).substr(2, 9);

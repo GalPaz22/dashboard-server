@@ -39,6 +39,8 @@ export function mergeLive(cards,rows,profile,tenantId,seen=new Set()){
  const retired=retiredRows(rows),live=new Map(rows.map(r=>{const a=adaptRow(r,retired);return [a.id,a];})),out=[];
  for(const c of cards){const key=String(c.id).split(':').pop(),row=live.get(String(c.id))||live.get(key);if(!row)continue;seen.add(row.id);
   const next={...c};for(const k of LIVE)if(row[k]!==undefined&&row[k]!==null)next[k]=row[k];
+  // Edition cards built from the crawl can lack the SKU the store's own row has; an exact SKU search needs it.
+  if(row.sku&&!next.sku)next.sku=row.sku;
   // The store's popular flag and sales follow the live rows, so a newly popular product is lifted without a new edition.
   if(row.popular!==undefined){const tags=(next.tags||[]).filter(t=>t!=='isWooPopular');next.tags=row.popular?[...tags,'isWooPopular']:tags;}
   if(row.popularity)next.popularity=row.popularity;out.push(next);}
@@ -78,8 +80,8 @@ function compact(rows,covered){for(let i=0;i<rows.length;i++){const r=rows[i];if
 function uncovered(cards,rows){if(!rows.some(r=>slim.has(r)))return false;const ids=new Set();for(const c of cards){ids.add(String(c.id));ids.add(String(c.id).split(':').pop());}
  return rows.some(r=>slim.has(r)&&!ids.has(String(r.id??r._id)));}
 // liveRebuildMs: a rebuild of the whole runtime costs seconds of CPU on a large catalog and blocks every search on the
-// server meanwhile, so live price/stock changes are folded in twice a day (a new edition is built at once).
-export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=43200000,now=Date.now}={}){
+// server meanwhile, so live price/stock changes are folded in once a week (a new edition is built at once).
+export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=604800000,now=Date.now}={}){
  let fingerprint=null,runtime=null,edition=null,checkedAt=-Infinity,checking=null,building=null,builtDigest=null,builtAt=-Infinity,covered=null;
  async function published(store){
   if(store&&now()-checkedAt>=checkMs)checking??=(async()=>{
@@ -115,15 +117,15 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
  const search=async function({collection,sessions,moduleStore,request}){
   const limit=request.limit??(await published(moduleStore)).profile?.pipeline?.pageSize??12;if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
-  const rt=await current(collection,moduleStore);let r=await rt.search({query:request.query,limit:50});const matches=[...r.matches];
-  while(r.nextCursor&&matches.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
+  const rt=await current(collection,moduleStore),run=request.staff===true&&typeof rt.searchStaff==='function'?rt.searchStaff:rt.search;let r=await run({query:request.query,limit:50});const matches=[...r.matches];
+  while(r.nextCursor&&matches.length<500){r=await run({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
   const attached=matches.map(rt.attach),result={...r,matches:attached,total:matches.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
- search.suggest=async({collection,moduleStore,query,limit})=>{
+ search.suggest=async({collection,moduleStore,query,limit,staff=false})=>{
   const rt=await current(collection,moduleStore);if(typeof rt.suggest!=='function')throw Error('Engine has no suggestions; export the module again');
-  const r=await rt.suggest(query,{limit});return {...r,matches:r.matches.map(rt.attach),revision:rt.revision};
+  const r=await rt.suggest(query,{limit,staff});return {...r,matches:r.matches.map(rt.attach),revision:rt.revision};
  };
  return search;
 }

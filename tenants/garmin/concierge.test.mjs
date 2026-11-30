@@ -79,3 +79,68 @@ test('a model that goes silent is cut: cards already shown close the turn, other
   assert.equal(result.stopped, 'STOP');
   assert.equal(events.filter(e => e.type === 'text').map(e => e.text).join(''), 'אין לי את המידע הזה.');
 });
+
+test('Garmin instructions cover the cheapest-product question, part numbers and what the concierge cannot do',async()=>{
+  const {garminConciergeInstructions}=await import('./concierge.mjs');
+  const text=garminConciergeInstructions({dbName:'garmin'});
+  for(const must of ['price_asc','מק"ט','Elevate Gen 5','אינך יכול לבדוק מתי מוצר יחזור','אל תכתוב "לצד סדרת','"פיניקס" = fēnix'.replace('"פיניקס"','"פניקס" ו"פיניקס"')])assert.ok(text.includes(must),must);
+});
+
+test('compare_products lines up the store specs, keeps sold-out models and skips products off sale', async () => {
+  const {compareProducts} = await import('../../concierge.mjs');
+  const attr = (name, value) => ({name, options: [value]});
+  const docs = [
+    {id: 1, name: 'Forerunner® 570 - Black| 42mm', price: 2399, stockStatus: 'instock', status: 'publish', attributes: [attr('משקל', '42 גרם'), attr('זמן סוללה - שעון חכם', 'עד 10 ימים')]},
+    {id: 2, name: 'Forerunner® 965 | 47mm', price: 2499, stockStatus: 'outofstock', status: 'publish', attributes: [attr('משקל', '53 גרם'), attr('זמן סוללה - שעון חכם', 'עד 23 ימים')]},
+    {id: 3, name: 'Forerunner® 965 | Whitestone', price: 2499, stockStatus: 'instock', status: 'draft', attributes: []},
+  ];
+  const matches = (doc, q) => q.$or ? q.$or.some((c) => (c.id !== undefined && c.id === doc.id) || (c.ItemID !== undefined && c.ItemID === doc.ItemID)) : q.name ? q.name.test(doc.name) : true;
+  const collection = {find: (q) => ({limit() { return this; }, toArray: async () => docs.filter((d) => matches(d, q))})};
+  const ctx = {store: {dbName: 'garmin', products: 'products'}, deps: {getMongoClient: async () => ({db: () => ({collection: () => collection})})}};
+  const result = await compareProducts({product_ids: ['1', '2', '3']}, ctx);
+  assert.deepEqual(result.compared.map((p) => [p.product_id, p.in_stock]), [['1', true], ['2', false]]);
+  assert.ok(result.differences.some((r) => r.label === 'סוללה במצב שעון חכם' && r.values[1] === 'עד 23 ימים'));
+  assert.equal(ctx.comparison.rows.find((r) => r.key === 'battery_smart').best, 1);
+  assert.match((await compareProducts({product_ids: ['1']}, ctx)).error, /2 ל-4/);
+  assert.match((await compareProducts({product_ids: ['1', '2']}, {...ctx, store: {dbName: 'steimatzky'}})).error, /אין בחנות/);
+});
+
+test('plain series searches in Hebrew spellings keep the chat closed when something is in stock', async () => {
+  const shown = [{id: '1', name: 'שעון ספורט Forerunner® 970', stockStatus: 'instock'}];
+  for (const query of ['פוראנר', 'פיניקס 8', 'פניקס', 'ויוואקטיב 6', 'garmin venu'])
+    assert.equal(await decideTrigger({payload: shown, query, store: {dbName: 'garmin'}, ctx: {}}), null, query);
+  // Nothing found for a series still gets the chat; other stores are unaffected.
+  assert.equal((await decideTrigger({payload: [], query: 'פוראנר', store: {dbName: 'garmin'}, ctx: {}}))?.reason, 'no_results');
+});
+
+test('the Garmin instructions carry the November sale rules', async () => {
+  const {garminConciergeInstructions} = await import('./concierge.mjs');
+  const text = garminConciergeInstructions({dbName: 'garmin'});
+  assert.match(text, /מבצעי נובמבר/);
+  assert.match(text, /on_sale: true/);
+  assert.equal(garminConciergeInstructions({dbName: 'other'}), '');
+});
+
+test('a bare watch-band query is a replacement band, not a heart-rate strap; other queries are untouched',async()=>{
+  const {garminWatchBandQuery,garminConciergeInstructions}=await import('./concierge.mjs');
+  for(const q of ['רצועה לשעון','רצועה','רצועות','רצועה להחלפה','רצועה חלופית לשעון','רצועה לשעון גארמין','watch band'])assert.equal(garminWatchBandQuery(q),true,q);
+  for(const q of ['רצועת דופק','רצועה Quick Release 20 מ"מ','רצועה ל-Forerunner 265','רצועת ניטור שינה','שעון','רצועה לשעון fenix 8',''])assert.equal(garminWatchBandQuery(q),false,q);
+  const text=garminConciergeInstructions({dbName:'garmin'});
+  for(const must of ['רצועה לשעון (רצועת החלפה)','QuickFit Watch Bands','HRM'])assert.ok(text.includes(must),must);
+});
+
+test('a band search for a named watch offers only the widths that fit, and says when none is on the shelf', async () => {
+  const {searchCatalog} = await import('../../concierge.mjs');
+  const band = (id, name, stockStatus = 'instock') => ({_id: id, id, name, price: 149, status: 'publish', stockStatus, category: ['רצועות לשעון גרמין']});
+  const rows = [band('18', 'רצועה Quick Release Bands (18 mm)'), band('20', 'רצועה Quick Release Bands (20 mm)'), band('22', 'רצועה Quick Release Bands (22 mm)', 'outofstock')];
+  const collection = {find: () => ({limit: () => ({toArray: async () => rows})})};
+  const ctx = (message) => ({store: {dbName: 'garmin', products: 'products'}, message, trigger: {}, deps: {getMongoClient: async () => ({db: () => ({collection: () => collection})})}});
+  // The model searches by product line; the watch comes from the shopper's sentence.
+  const found = await searchCatalog({query: 'Quick Release Bands'}, ctx('איזו רצועה מתאימה לשעון Venu 4 שלי?'));
+  assert.deepEqual(found.products.map((p) => p.product_id), ['18']);
+  assert.match(found.note, /22mm/);
+  const asked = ctx('רצועה ל Venu 4 45');
+  const none = await searchCatalog({query: 'Venu 4 45 band'}, asked);
+  assert.deepEqual(none.products, []);
+  assert.equal(asked.noFittingStock, true);
+});

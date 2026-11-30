@@ -5,6 +5,7 @@ import {createDraftRuntime} from './engine/runtime.mjs';
 import {processProduct} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
+import {guardGarminSearch} from '../garmin/search-guard.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -22,22 +23,36 @@ export function withSource(rows){
 }
 // A merchant Mongo row in the engine's raw shape (as the studio imports existing clients).
 export function adaptRow(row){
- return {id:String(row.id??row._id),name:row.name||row.title||'',sku:String(row.sku||''),url:row.url||row.permalink,image:row.image||row.images?.[0]?.src||row.images?.[0]||null,
+ return {id:String(row.id??row._id),name:row.name||row.title||'',sku:String(row.sku||''),raw:{sku:String(row.sku||'')},url:row.url||row.permalink,image:row.image||row.images?.[0]?.src||row.images?.[0]||null,
   price:number(row.price),regularPrice:number(row.regularPrice??row.regular_price),currency:row.currency||null,
   stockStatus:row.stockStatus||row.stock_status||'unknown',status:row.status||'ACTIVE',
   // Hidden as the studio imports it: the store's own flag, "not in store", or a catalog visibility of "hidden".
   hidden:row.hidden===true||row.notInStore===true||row.catalog_visibility==='hidden',
   categories:strings(row.categories?.length?row.categories:row.category),tags:[...new Set([...strings(row.tags),...strings(row.siteTags)])],
-  description:String(row.description||row.short_description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
+  // Style and script blocks go with their contents: new product pages open with a long <style> block.
+  description:String(row.description||row.short_description||'').replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ').replace(/<!--[\s\S]*?-->/g,' ').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
 }
 // Enriched snapshot cards with live commercial fields; new products are processed with the same profile. seen collects
 // the ids of the live rows the cards cover.
+// The snapshot's onSale flag goes stale while price/regularPrice are live: a price below the regular price is a sale
+// (what the store's own cards strike through), whatever the flag says.
+export function withSaleFromPrice(card){
+ const p=Number(card.price),r=Number(card.regularPrice);
+ return Number.isFinite(p)&&Number.isFinite(r)&&p>0&&r>p&&card.onSale!==true?{...card,onSale:true}:card;
+}
+// Every product on sale comes before the rest of the same search (each group keeps its own order). Runs on the whole
+// result list before it is paged, so page 2 never holds a sale that page 1 lacks.
+export const isOnSale=p=>p?.onSale===true||withSaleFromPrice(p||{}).onSale===true;
+export function saleFirst(matches){
+ const sale=[],rest=[];for(const p of matches)(isOnSale(p)?sale:rest).push(p);
+ return sale.length&&rest.length?[...sale,...rest]:matches;
+}
 export function mergeLive(cards,rows,profile,tenantId,seen=new Set()){
  const live=new Map(rows.map(r=>{const a=adaptRow(r);return [a.id,a];})),out=[];
  for(const c of cards){const key=String(c.id).split(':').pop(),row=live.get(String(c.id))||live.get(key);if(!row)continue;seen.add(row.id);
-  const next={...c};for(const k of LIVE)if(row[k]!==undefined&&row[k]!==null)next[k]=row[k];out.push(next);}
+  const next={...c};for(const k of LIVE)if(row[k]!==undefined&&row[k]!==null)next[k]=row[k];out.push(withSaleFromPrice(next));}
  const client={...profile,tenantId,version:'semantix-mini',publishedStatuses:['ACTIVE','publish']};
- for(const [id,row] of live)if(!seen.has(id))out.push(processProduct(row,client));
+ for(const [id,row] of live)if(!seen.has(id))out.push(withSaleFromPrice(processProduct(row,client)));
  return out;
 }
 // The module's data (approved revision: profile + enriched cards) is published by the studio to the store's own
@@ -101,7 +116,7 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
   // Rows slimmed against an earlier edition that this one does not carry are read again in full.
   if(loadRows.reload&&uncovered(s.productCards,rows))rows=await loadRows.reload(collection);
   const seen=new Set(),cards=mergeLive(s.productCards,rows,e.profile,manifest.tenantId,seen);
-  const next=createDraftRuntime({id:manifest.tenantId,url:manifest.url,platform:manifest.platform,productCards:cards,productCardsProfileHash:hash(e.profile),storeContext:s.storeContext,tagAssignments:s.tagAssignments,studioVectors:s.studioVectors,catalog:{products:[]}},{number:e.revision,profile:e.profile});
+  const next=createDraftRuntime({id:manifest.tenantId,url:manifest.url,platform:manifest.platform,productCards:cards,productCardsProfileHash:hash(e.profile),storeContext:s.storeContext,tagAssignments:s.tagAssignments,studioVectors:s.studioVectors,catalog:{products:[]}},{number:e.revision,profile:e.profile},{strictAlternatives:true});
   next.revision=e.revision;next.attach=withSource(rows);runtime=next;fingerprint=e.digest+':'+rowsPrint(rows);builtDigest=e.digest;builtAt=now();covered=seen;delete e.snapshot;
   if(loadRows.reload)compact(rows,seen);
  }
@@ -109,9 +124,12 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
  const search=async function({collection,sessions,moduleStore,request}){
   const limit=request.limit??(await published(moduleStore)).profile?.pipeline?.pageSize??12;if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
-  const rt=await current(collection,moduleStore);let r=await rt.search({query:request.query,limit:50});const matches=[...r.matches];
-  while(r.nextCursor&&matches.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
-  const attached=request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
+  const rt=await current(collection,moduleStore);
+  const engine=async()=>{let r=await rt.search({query:request.query,limit:50});const all=[...r.matches];
+   while(r.nextCursor&&all.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});all.push(...r.matches);}return {...r,matches:all};};
+  // Service questions, part numbers and watch bands have rules of their own (tenants/garmin/search-guard.mjs).
+  const r=await guardGarminSearch({query:request.query,products:rt.products,profile:rt.profile,engine}),matches=r.matches;
+  const attached=saleFirst(request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach)),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.

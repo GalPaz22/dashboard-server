@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 // Steimatzky's concierge opens beside the results, for three moments only: the book the shopper named is sold out, they
 // searched the same thing three times without opening a result, or they asked for advice. The page asks after its
 // results are on screen (POST /concierge/decide), so a search never waits on this and /search itself carries no trigger.
@@ -7,7 +8,14 @@ export const isSteimatzky = store => store?.dbName === 'steimatzky';
 export function conciergeRolloutOpen(store, visitor) {
   const rollout = store?.conciergeRollout;
   if (!rollout || typeof rollout !== 'object') return false;
-  return rollout.enabled === true || (Array.isArray(rollout.visitors) && rollout.visitors.includes(visitor));
+  if (rollout.enabled === true || (Array.isArray(rollout.visitors) && rollout.visitors.includes(visitor))) return true;
+  // {percent: 10}: a stable share of visitors, by a hash of the visitor id (the same shopper always lands on the same side).
+  const percent = Number(rollout.percent);
+  if (visitor && Number.isFinite(percent) && percent > 0) {
+    const bucket = crypto.createHash('sha1').update(`concierge:${store?.dbName || ''}:${visitor}`).digest().readUInt32BE(0) % 10000;
+    return bucket < Math.min(percent, 100) * 100;
+  }
+  return false;
 }
 
 export function steimatzkyConciergeInstructions(store) {
@@ -28,8 +36,9 @@ export function steimatzkyConciergeInstructions(store) {
 כשהלקוח מקליד שם של ספר, סופר או מוצר, גם אם כבר חיפש אותו, חפש עכשיו ב-search_catalog במילים שהוא כתב, ואם לא נמצא גם עם in_stock: false כדי לדעת אם אזל. אל תענה מהכרטיסים הקודמים בלי לחפש, ואל תציג שוב אותם כרטיסים אחרי שהלקוח אמר שזה לא מה שחיפש.
 בחר ספר לפי מה שהוא באמת: הסופר, הז׳אנר, הקטגוריה והתיאור, ולעולם לא רק מפני שמילה מהבקשה מופיעה בשמו. לבקשה ל״קומדיה רומנטית״ לא בוחרים ספר שנקרא ״קומדיה רומנטית״; לשאלה על מבצעים לא בוחרים ספר שבשמו ״מבצע״; ספר בשם ״רומן״ אינו ״משהו ישראלי״.
 ספר דיגיטלי: לרוב הספרים יש גם מהדורה דיגיטלית, ו-digital_price בתוצאות הכלים הוא מחירה; קונים אותה בדף הספר. כשמבקשים דיגיטלי, הצע ספרים שיש להם digital_price וציין את מחירו. לעולם אל תאמר שהאתר מוכר רק ספרים מודפסים.
-ספר במבצע הוא ספר עם regular_price גבוה מ-price.
+ספר במבצע הוא ספר עם regular_price גבוה מ-price. price הוא המחיר לתשלום; כשמזכירים מחיר, זה המחיר. כשמבקשים ספרים במבצע או במחיר מבצע (״ספרים ב-10״, ״בלאק פריידי״), חפש ב-search_catalog במילים האלה ממש.
 אם הלקוח אומר שספר אזל באתר, האמן לו: המלאי אצלך עלול להתעדכן באיחור. אמור שכנראה אזל כרגע, בלי להתווכח; הצע חלופה רק אם הלקוח פתוח לה.
+כשמחפשים משחק או צעצוע שאין בחנות, חפש ב-search_catalog לפי הנושא וסוג המשחק (למשל ״משחק קופסה כלבים לגיל הרך״) ולא רק לפי שמו, והצע רק משחקים וצעצועים, לא ספרים.
 על מבצעים כלליים, קופונים, מלאי בסניפים, משלוחים, החזרות או התראה כשספר חוזר למלאי אין לך מידע: אמור זאת במשפט אחד והפנה לשירות הלקוחות של סטימצקי באתר. אל תמציא מדיניות (״אין מבצע כזה״, ״אנחנו מוכרים רק…״).
 כתוב אותיות עבריות בלבד. אותיות לטיניות רק בשם ספר או סופר שכך מופיע בקטלוג, ושום אלפבית אחר.
 כתוב פסקה קצרה, בלי רשימות ובלי כוכביות. אין לך יכולת להוסיף לסל, אז אל תציע זאת; הכרטיס מוביל לדף הספר.
