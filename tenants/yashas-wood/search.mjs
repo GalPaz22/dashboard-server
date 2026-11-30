@@ -139,9 +139,13 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
- search.suggest=async({collection,moduleStore,query,limit})=>{
+ search.suggest=async({collection,moduleStore,query,limit=8,merchandise})=>{
+  if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   const rt=await current(collection,moduleStore);if(typeof rt.suggest!=='function')throw Error('Engine has no suggestions; export the module again');
-  const r=await rt.suggest(query,{limit});return {...r,matches:r.matches.map(rt.attach),revision:rt.revision};
+  // Apply saved pins and exclusions before truncating, including catalog-only pins.
+  const r=await rt.suggest(query,{limit:merchandise?50:limit}),organic=r.matches.map(rt.attach);
+  const matches=merchandise?await merchandise(organic):organic;
+  return {...r,matches:matches.slice(0,limit),total:matches.length,merchandised:!!merchandise&&organic.length>0,revision:rt.revision};
  };
  return search;
 }

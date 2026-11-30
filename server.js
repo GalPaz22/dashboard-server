@@ -33,10 +33,12 @@ import {findPinnedRuleForQuery} from './pinned-matching.mjs';
 import {applySerpPresentation} from './serp-presentation.mjs';
 import {filterExcludedProducts} from './query-result-exclusions.mjs';
 async function merchandiseV2(req,matches){
-  const db=(await getMongoClient()).db(req.store.dbName);
-  let store=await applyPermanentRules(req.store,req.body.query,db,redisClient,new Date(),{record:req.get('X-Semantix-Preview')!=='dashboard'});
-  store=await applyExperimentVariant(store,normalizeSessionId(req.body.session_id,req.body.sessionId),req.body.query,db,redisClient,new Date(),{record:req.get('X-Semantix-Preview')!=='dashboard',serpFeatures:Array.isArray(req.body.serpFeatures)?req.body.serpFeatures.filter(f=>f==='weekly-serp-v1'):[]});
-  return applyMerchantRanking({collection:db.collection(req.store.products||'products'),matches,query:req.body.query,store});
+  const autocomplete=req.method==='GET',query=autocomplete?req.query?.query:req.body?.query;
+  const db=(await getMongoClient()).db(req.store.dbName),record=!autocomplete&&req.get('X-Semantix-Preview')!=='dashboard';
+  let store=await applyPermanentRules(req.store,query,db,redisClient,new Date(),{record});
+  // Typing suggestions must not enroll shoppers in experiments or log exposures.
+  if(!autocomplete)store=await applyExperimentVariant(store,normalizeSessionId(req.body.session_id,req.body.sessionId),query,db,redisClient,new Date(),{record,serpFeatures:Array.isArray(req.body.serpFeatures)?req.body.serpFeatures.filter(f=>f==='weekly-serp-v1'):[]});
+  return applyMerchantRanking({collection:db.collection(req.store.products||'products'),matches,query,store});
 }
 const garminRoutes=createGarminRoutes({getDb:async()=> (await getMongoClient()).db('garmin'),merchandise:merchandiseV2});
 // Semantix tenant modules (tenants/<slug>/, exported by Tenant Studio). A module answers only when the merchant's user
