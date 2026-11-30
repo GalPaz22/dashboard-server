@@ -144,3 +144,10 @@ test('a band search for a named watch offers only the widths that fit, and says 
   assert.deepEqual(none.products, []);
   assert.equal(asked.noFittingStock, true);
 });
+
+test('the Garmin prompt covers feature searches, QuickFit 20, models not found and ordering', async () => {
+  const {garminConciergeInstructions} = await import('./concierge.mjs');
+  const text = garminConciergeInstructions({dbName: 'garmin'});
+  for (const must of ['חיפוש לפי תכונה', 'sort: price_asc לפני שאתה עונה', 'Venu 4, Forerunner 970', 'QuickFit קיימות ברוחב 20, 22 ו-26', 'לא מצאתי אותו באתר', 'להוסיף לסל ולהמשיך להזמנה'])
+    assert.ok(text.includes(must), must);
+});
