@@ -13,10 +13,11 @@ export async function generate({stage,prompt,schema,signal,model:requested}){
   const apiKey=process.env.GEMINI_API_KEY||process.env.GOOGLE_API_KEY;
   if(!apiKey)throw Error('Missing Gemini configuration');
   ai??=new GoogleGenAI({apiKey});
-  const deep=['interpret','select'].includes(stage);
-  const model=deep?(DEEP_MODELS.includes(requested)?requested:searchModel()):stage==='route'?(process.env.BEAUTICS_ROUTER_MODEL||'gemini-2.5-flash-lite'):(process.env.BEAUTICS_PILOT_MODEL||'gemini-2.5-flash');
+  // 'quick' (Shipi's one-call fallback): the search model with minimal thinking, one short answer.
+  const quick=stage==='quick',deep=['interpret','select'].includes(stage);
+  const model=quick?searchModel():deep?(DEEP_MODELS.includes(requested)?requested:searchModel()):stage==='route'?(process.env.BEAUTICS_ROUTER_MODEL||'gemini-2.5-flash-lite'):(process.env.BEAUTICS_PILOT_MODEL||'gemini-2.5-flash');
   const result=await ai.models.generateContent({model,contents:prompt,
-    config:{responseMimeType:'application/json',responseJsonSchema:schema,temperature:/^gemini-3/.test(model)?1:0,maxOutputTokens:deep?16000:stage==='route'?600:stage==='select'?2400:['enrich','classify','merchant-facts'].includes(stage)?6000:1200,thinkingConfig:/^gemini-3/.test(model)?{thinkingLevel:deep?searchThinking():'minimal'}:{thinkingBudget:deep?4096:0},abortSignal:signal,httpOptions:{timeout:deep?90000:45000,retryOptions:{attempts:1}}}});
+    config:{responseMimeType:'application/json',responseJsonSchema:schema,temperature:/^gemini-3/.test(model)?1:0,maxOutputTokens:quick?2400:deep?16000:stage==='route'?600:stage==='select'?2400:['enrich','classify','merchant-facts'].includes(stage)?6000:1200,thinkingConfig:/^gemini-3/.test(model)?{thinkingLevel:deep&&!quick?searchThinking():'minimal'}:{thinkingBudget:deep&&!quick?4096:0},abortSignal:signal,httpOptions:{timeout:quick?10000:deep?90000:45000,retryOptions:{attempts:1}}}});
   if(result.candidates?.[0]?.finishReason==='MAX_TOKENS')throw Error('Search/model output truncated');
   if(!result.text)throw Error(`Search/model returned no output (${result.candidates?.[0]?.finishReason||result.promptFeedback?.blockReason||'no candidate'})`);
   return {model,data:JSON.parse(result.text),usage:result.usageMetadata?{inputTokens:result.usageMetadata.promptTokenCount,outputTokens:result.usageMetadata.candidatesTokenCount}:null};
