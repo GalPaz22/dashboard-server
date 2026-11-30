@@ -3,6 +3,7 @@
 // decided here from the catalog, without a model call; everything else goes to the engine as before.
 import { normalize, sellable } from '../garmin-semantix/engine/core/core.mjs';
 import { looksLikeGarminSku, looksLikeGarminServiceQuery } from './concierge.mjs';
+import { isBroadWatchQuery, bestSellerPicks } from './shopper-order.mjs';
 
 const answer = (phase, matches, message = null) => ({
   status: matches.length ? 'matched' : 'empty', matches, total: matches.length, nextCursor: null,
@@ -211,8 +212,39 @@ export const isHeartStrap = (p) => (p.categories || []).some((c) => /רצועו�
 const ARM_STRAP_QUERY = /^(biceps?|(רצועה|רצועת|רצועות) (ל)?זרוע( (ל)?(cirqa|סירקה))?|(cirqa|סירקה) (biceps?|זרוע))$/;
 const OLD_SQUARE_QUERY = /^((garmin|גארמין|גרמין) )?(venu|וניו|ווניו) ?(sq|סקוור)( ?2)?( music)?$/;
 
+// 30.11.2026, from 30 days of searches: these took 2–6 s through closest alternatives (or showed car amplifiers for
+// headphones) and were rarely clicked. Each is what the store sells, or says, for that word.
+const SCREEN_PROTECTOR_QUERY = /^(מגן|מגני|מגנים) (מסך|מסכים|זכוכית)( (ל)?(שעון|שעונים|שעוני|גארמין|garmin))?$|^screen protectors?$/;
+const NEUROBRAVE_QUERY = /^(neuro ?brave|נוירו ?בר[יא]?י?ב)$/;
+const SQUARE_QUERY = /^((garmin|גארמין|גרמין) )?(שעון|שעונים) (מרובע|ריבועי|מרובעים|ריבועיים)$|^(מרובע|ריבועי)$|^square( watch)?$/;
+const LILY_LIKE_QUERY = /^((lily|לילי) ?2? ?(classic|קלאסיק)|(קלאסיק|classic) (lily|לילי)|vivomove|ויוומוב|ויבומוב)( .*)?$/;
+const HEADPHONES_QUERY = /^(אוזניות|אוזניה|אזניות|headphones?|earbuds|earphones)( (ל)?(שחייה|שחיה|ספורט|ריצה|בלוטוס|אלחוטיות))?$/;
+const HRM_QUERY = /^(hrm|הרם)[ -]?(pro|פרו|dual|דואל|run|swim|tri|fit)?( ?(plus|פלוס|\+))?$/;
+
 function meant(typed, visible) {
   const title = (p) => String(p.title || '');
+  if (SCREEN_PROTECTOR_QUERY.test(typed)) {
+    return answer('store-meaning', [], 'מגני מסך לא נמכרים באתר. אפשר להתקין מגן מסך לשעון או למחשבון באחת מחנויות הרשת בפריסה ארצית.');
+  }
+  if (NEUROBRAVE_QUERY.test(typed)) {
+    return answer('store-meaning', [], 'חבילות NeuroBrave נמצאות בעמוד החבילות: https://www.garmin.co.il/product-category/neurobrave/');
+  }
+  if (HEADPHONES_QUERY.test(typed)) {
+    return answer('store-meaning', [], 'כרגע אין אוזניות למכירה באתר.');
+  }
+  if (SQUARE_QUERY.test(typed)) {
+    const x1 = visible.filter((p) => /venu.{0,4}x1/i.test(title(p)) && !/רצועה|band|strap/i.test(title(p)));
+    if (x1.length) return answer('store-meaning', inStockFirst(x1));
+  }
+  // Lily 2 Classic and the vívomove hybrids are not sold; the Lily 2 Active is the store's watch of that look.
+  if (LILY_LIKE_QUERY.test(typed)) {
+    const lily = visible.filter((p) => /^lily.{0,3}2 active/i.test(title(p)));
+    if (lily.length) return answer('store-meaning', inStockFirst(lily));
+  }
+  if (HRM_QUERY.test(typed)) {
+    const straps = visible.filter(isHeartStrap);
+    if (straps.length) return answer('store-meaning', inStockFirst(straps));
+  }
   if (ARM_STRAP_QUERY.test(typed)) {
     const arm = visible.filter((p) => /^רצועת זרוע.*cirqa/i.test(title(p))), bands = visible.filter((p) => /^צמיד.*cirqa/i.test(title(p)));
     return arm.length || bands.length ? answer('store-meaning', [...inStockFirst(arm), ...inStockFirst(bands)]) : null;
@@ -235,6 +267,13 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
   const typed = normalize(query);
   const intended = meant(typed, visible);
   if (intended) return intended;
+  // "שעון ספורט" finds only titles holding those words; the best-selling watches (Instinct 3 Tactical, Forerunner 165/265)
+  // join the list, and orderForShoppers puts one of each model first.
+  if (isBroadWatchQuery(query)) {
+    const result = await engine(), have = new Set(result.matches.map((p) => String(p.id)));
+    const extra = bestSellerPicks(visible).filter((p) => !have.has(String(p.id)));
+    return extra.length ? { ...result, matches: [...result.matches, ...extra], total: result.matches.length + extra.length } : result;
+  }
   // A product's own title (autocomplete pick, a name pasted from the site) is the engine's title match.
   if (visible.some((p) => normalize(p.title) === typed)) return engine();
   // A title that carries every word typed: the shopper may well mean that product ("מעמד תיקון" is not a repair request).

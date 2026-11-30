@@ -6,6 +6,7 @@ import {processProduct} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
 import {guardGarminSearch} from '../garmin/search-guard.mjs';
+import {orderForShoppers} from '../garmin/shopper-order.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -129,7 +130,8 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
    while(r.nextCursor&&all.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});all.push(...r.matches);}return {...r,matches:all};};
   // Service questions, part numbers and watch bands have rules of their own (tenants/garmin/search-guard.mjs).
   const r=await guardGarminSearch({query:request.query,products:rt.products,profile:rt.profile,engine}),matches=r.matches;
-  const attached=saleFirst(request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach)),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
+  // Buyable sale first, sold-out colours after the in-stock ones, best sellers on broad watch searches (tenants/garmin/shopper-order.mjs).
+  const attached=orderForShoppers(request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach),{query:request.query,isOnSale}),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
