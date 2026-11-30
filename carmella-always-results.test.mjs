@@ -51,3 +51,21 @@ test('rewriting is applied before retrieval and final alternative labeling',asyn
  let retrieved='';const products=[product('oil',{tags:['sxguard0kindoil']})],service=createSearchService(products,profile(true),unavailable,{lexicalFirst:true,retrieve:q=>{retrieved=q;return {status:'matched',matches:products,total:1,plan:{terms:[]}};},hooks:{has:n=>n==='rewriteQuery',rewriteQuery:async q=>q+' sxguard0kindmissing'}});
  const r=await service({query:'שמן זית'});assert.ok(retrieved.includes('sxguard0kindmissing'));assert.equal(r.metadata.fullMatch,false);assert.equal(r.metadata.alwaysResults,true);assert.ok(r.matches.every(p=>p.matchQuality==='alternative'));
 });
+
+test('minResults fills a short list with the found products\' department first, then the closest products, all labelled',async()=>{
+ const cake=(id,extra={})=>product(id,{title:'עוגה '+id,categories:['עוגות'],tags:[],...extra});
+ const products=[cake('banana',{title:'עוגה בחושה בננה'}),cake('carrot'),cake('choc'),product('other',{title:'מחית בננה',categories:['מחיות'],tags:[]}),...Array.from({length:40},(_,i)=>product('filler'+i,{title:'מוצר '+i,categories:['כללי'],tags:[]}))];
+ const prof={...profile(true),hookData:{catalogSearchRules:{alwaysResults:true,minResults:6}}};
+ const search=createSearchService(products,prof,unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'matched',plan:{terms:['עוגת','בננה']},matches:[products[0]],total:1})});
+ const r=await search({query:'עוגת בננה',limit:12});
+ assert.equal(r.matches[0].id,'banana');assert.notEqual(r.matches[0].matchQuality,'alternative');
+ assert.deepEqual(r.matches.slice(1,3).map(p=>p.id).sort(),['carrot','choc']);
+ assert.ok(r.matches.length>=6);assert.ok(r.matches.slice(1).every(p=>p.matchQuality==='alternative'));
+ assert.equal(r.metadata.fullMatch,false);assert.equal(r.metadata.filledAlternatives,r.matches.length-1);
+});
+
+test('without minResults a short list is left as it is',async()=>{
+ const products=[product('one',{tags:[]}),...Array.from({length:10},(_,i)=>product('x'+i,{tags:[]}))];
+ const search=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'matched',plan:{terms:[]},matches:[products[0]],total:1})});
+ const r=await search({query:'כיסוי',limit:12});assert.deepEqual(r.matches.map(p=>p.id),['one']);assert.equal(r.metadata.filledAlternatives,undefined);
+});
