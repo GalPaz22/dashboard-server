@@ -44,7 +44,8 @@ export function buyableSaleFirst(matches, isOnSale) {
 export const BEST_SELLERS = ['instinct 3 tactical', 'vivoactive 5', 'forerunner 165 music', 'forerunner 265', 'forerunner 965',
   'vivoactive 6', 'forerunner 265s', 'venu 3s', 'forerunner 970', 'lily 2 active', 'forerunner70', 'forerunner 70',
   'forerunner 165', 'venu 3', 'venu 4', 'forerunner 570', 'instinct 3', 'fenix 8'];
-const BROAD = /^(שעון|שעונים|שעוני|שעון ספורט|שעוני ספורט|שעונים ספורט|שעון ספורט חכם|שעון חכם|שעונים חכמים|שעוני ספורט חכמים|watch|watches|smartwatch|sport watch|smart watch)$/;
+// The brand alone ("גרמין") is a broad watch search too: it opened with sale straps and scales (01.12).
+const BROAD = /^(שעון|שעונים|שעוני|שעון ספורט|שעוני ספורט|שעונים ספורט|שעון ספורט חכם|שעון חכם|שעונים חכמים|שעוני ספורט חכמים|watch|watches|smartwatch|sport watch|smart watch|garmin|גרמין|גארמין|גרמן|garmin watch|שעון גרמין|שעוני גרמין|garmin watches)$/;
 export const isBroadWatchQuery = (query) => BROAD.test(String(query || '').trim().toLowerCase().replace(/\s+/g, ' '));
 const rankOf = (p) => {
   if (kindOf(p) !== 'device') return -1;

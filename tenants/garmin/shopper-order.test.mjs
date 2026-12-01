@@ -33,6 +33,7 @@ test('only sale products that can be bought jump ahead', () => {
 
 test('broad watch searches open with one in-stock watch per best-selling model', () => {
   assert.ok(isBroadWatchQuery('שעון ספורט')&&isBroadWatchQuery(' שעון  חכם ')&&!isBroadWatchQuery('שעון ספורט לנשים'));
+  assert.ok(isBroadWatchQuery('גרמין')&&isBroadWatchQuery('Garmin')&&!isBroadWatchQuery('גרמין פניקס 8'));
   const list=[p('tx','שעון ספורט tactix® 8 - AMOLED Edition | 51mm'),p('v5','שעון ספורט - vívoactive® 5'),
     p('it','שעון ספורט חכם - Instinct® 3 Tactical Edition Amoled | 50mm Black with Black Band'),
     p('it2','Instinct® 3 Tactical Edition Solar | 45mm Black',oos),p('v5b','שעון ספורט - vívoactive® 5 לבן')];
