@@ -69,7 +69,16 @@ export function createSearchService(products, client, generate, {ttlMs=600000,ma
     // Shipi can opt into always returning sellable alternatives, even after its exact-match guard.
     // A barcode (8–14 digits) names one product: if the store doesn't have it, show nothing rather than unrelated items.
     const barcode=/^\d{8,14}$/.test(key.replace(/\bsx[a-z]+0[a-z0-9]+\b/g,'').trim());
-    if(barcode&&result.metadata?.closestFallback)result={...result,matches:[],metadata:{...result.metadata,barcodeNoFill:true}};
+    // The SKU is matched without leading zeros (a scanner reads EAN 0641956818136 as UPC 641956818136), and a long code with one
+    // digit missing, extra or wrong still finds its product when nothing matches exactly.
+    if(barcode){
+      const digits=s=>String(s||'').replace(/\D/g,'').replace(/^0+/,''),q=digits(key);
+      const near=(a,b)=>{if(a===b)return true;if(Math.abs(a.length-b.length)>1)return false;let i=0,j=0,edits=0;while(i<a.length&&j<b.length){if(a[i]===b[j]){i++;j++;continue;}if(++edits>1)return false;if(a.length>b.length)i++;else if(b.length>a.length)j++;else{i++;j++;}}return edits+(a.length-i)+(b.length-j)<=1;};
+      const exact=visible.filter(p=>digits(p.sku)===q),close=exact.length||q.length<10?[]:visible.filter(p=>{const s=digits(p.sku);return s.length>=10&&near(s,q);});
+      if(exact.length)result={...result,status:'matched',matches:[...exact,...result.matches.filter(p=>!exact.includes(p)&&!result.metadata?.closestFallback)],metadata:{...result.metadata,closestFallback:false,barcodeMatch:'exact'}};
+      else if(close.length&&close.length<=3)result={...result,status:'matched',matches:close,metadata:{...result.metadata,closestFallback:false,barcodeMatch:'near'}};
+      else if(result.metadata?.closestFallback)result={...result,matches:[],metadata:{...result.metadata,barcodeNoFill:true}};
+    }
     if(client.hookData?.shipiSearchRules?.alwaysResults===true&&!barcode){
       if(!result.matches.length&&visible.length){
         result=await closest(key,result,false);

@@ -37,12 +37,16 @@ test('autocomplete returns source-backed alternatives without calling a model fo
  const relaxed=await rt.suggest('כיסוי sxguard0modeliphone99');assert.ok(relaxed.matches.length);assert.ok(relaxed.matches.every(p=>p.matchQuality==='alternative'));
 });
 
-test('an unknown barcode returns nothing instead of filler, a known one still matches',async()=>{
- const products=[product('a'),product('b',{sku:'064195681836'})];
- const empty=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['064195681836']},matches:[],total:0})});
- assert.equal((await empty({query:'064195681836',limit:12})).total,0);
+test('a barcode finds its product without the leading zero or with one digit off, an unknown one returns nothing',async()=>{
+ const products=[product('a'),product('b',{sku:'0641956818136'}),product('c',{sku:'0641956818143'})];
+ const none=()=>createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:[]},matches:[],total:0})});
+ assert.deepEqual((await none()({query:'641956818136',limit:12})).matches.map(p=>p.id),['b']);
+ assert.deepEqual((await none()({query:'064195681836',limit:12})).matches.map(p=>p.id),['b']);
+ assert.equal((await none()({query:'999999999999',limit:12})).total,0);
+ const empty=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:[]},matches:[],total:0})});
+ assert.equal((await empty({query:'72901065',limit:12})).total,0);
  const hit=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'matched',plan:{terms:[]},matches:[products[1]],total:1})});
- assert.deepEqual((await hit({query:'064195681836',limit:12})).matches.map(p=>p.id),['b']);
+ assert.deepEqual((await hit({query:'0641956818136',limit:12})).matches.map(p=>p.id),['b']);
  const word=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['xyz']},matches:[],total:0})});
  assert.ok((await word({query:'xyz',limit:12})).total>0);
 });
