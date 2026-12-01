@@ -6,6 +6,7 @@
 // - Broad watch searches ("שעון ספורט", 24% of all searches) listed tactix 8 and fēnix 7 first; they now open with one
 //   in-stock watch per best-selling model, then the rest in the engine's order.
 import { modelKey } from './specs.mjs';
+import { queryWords, titleWords, seriesOf } from './query-words.mjs';
 
 export const inStock = (p) => p?.stockStatus === 'instock';
 const title = (p) => String(p?.title || p?.name || '');
@@ -72,8 +73,35 @@ export function bestSellersFirst(matches) {
   return [...lead, ...matches.filter((p) => !led.has(p))];
 }
 
+// 01.12.2026, 600 most-searched queries: the merchant boost (278 products, applied before this step) put fēnix 8 Pro first
+// for "edge", "inreach" and "decent" and Forerunner 265 first for "garmin" and "gps"; sale-first put bands above the
+// watch they fit ("epix", "venu 4s"). Results are now ordered by what their title answers first:
+//   1. the series the shopper named (Edge for "edge", inReach for "inreach");
+//   2. more of the shopper's words in the title ("fēnix 9 Pro 47mm" before "fēnix 8 Pro 47mm" for "fenix 9 pro 47");
+//   3. the product before its bands, chargers and covers, unless the search asks for one of those;
+//   4. a buyable sale product before the rest.
+// Inside each level the order that arrived (merchant boost, pins, engine) is kept.
+const ACCESSORY_ASK = /(^| )ו?(רצועה|רצועות|רצועת|רצוע|חגורה|חגורת|strap|straps|band|bands|quickfit|ultrafit|מטען|מטענים|charger|כבל|כבלים|cable|מגן|מגני|cover|case|כיסוי|מתקן|תושבת|mount|ערכה|bundle|באנדל)( |$)/;
+// A heart-rate strap is a product in its own right, not an accessory of a watch.
+const HEART_STRAP = /^\s*(רצועת דופק|hrm)/i;
+const COUNTLESS = /^(שעון|שעונים|שעוני|לשעון|watch|watches|smart|smartwatch|sport|ספורט|חכם|חכמים|garmin|גרמין|גארמין|של|עם|ל|for|the|and|mm|ממ|מ)$/;
+const covers = (word, words) => words.some((t) => t === word || (t.length > 3 && /^[לבהו]/.test(t) && t.slice(1) === word)
+  // "fenix 7" includes the 7X, "47" the 47mm; "17" is not "170".
+  || (/^\d+$/.test(word) && t.startsWith(word) && /^[a-z]+$/.test(t.slice(word.length))));
+export function byRelevance(matches, { query, isOnSale = () => false } = {}) {
+  const words = queryWords(query || '').filter((w) => !COUNTLESS.test(w)), series = words.filter(seriesOf);
+  const asksAccessory = ACCESSORY_ASK.test(String(query || '').toLowerCase());
+  const keyed = matches.map((p, index) => {
+    const t = titleWords(title(p));
+    return { p, index, key: [series.length && !series.some((s) => t.includes(s)) ? 1 : 0, -words.filter((w) => covers(w, t)).length,
+      !asksAccessory && kindOf(p) !== 'device' && !HEART_STRAP.test(title(p)) ? 1 : 0, isOnSale(p) && inStock(p) ? 0 : 1] };
+  });
+  keyed.sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.key[3] - b.key[3] || a.index - b.index);
+  return keyed.map((x) => x.p);
+}
+
 export function orderForShoppers(matches, { query, isOnSale }) {
-  let list = buyableSaleFirst(matches, isOnSale);
+  let list = byRelevance(matches, { query, isOnSale });
   if (isBroadWatchQuery(query)) list = bestSellersFirst(list);
   return soldOutAfterSiblings(list);
 }

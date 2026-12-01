@@ -4,6 +4,7 @@
 import { normalize, sellable } from '../garmin-semantix/engine/core/core.mjs';
 import { looksLikeGarminSku, looksLikeGarminServiceQuery } from './concierge.mjs';
 import { isBroadWatchQuery, bestSellerPicks } from './shopper-order.mjs';
+import { canonicalQuery } from './query-words.mjs';
 
 const answer = (phase, matches, message = null) => ({
   status: matches.length ? 'matched' : 'empty', matches, total: matches.length, nextCursor: null,
@@ -43,7 +44,7 @@ const FAMILIES = {
   fenix: /^(fenix|פניקס|פיניקס|פנקס|פינקס|פלקס)$/,
   vivoactive: /^(vivoactive|vivoactiv|אקטיב|ויוואקטיב|ויואקטיב|וויוואקטיב|וויואקטיב)$/,
   instinct: /^(instinct|אינסטינקט|אינסטיקט|אינסטנקט|אינסטנט)$/,
-  enduro: /^(enduro|אנדורו)$/, epix: /^(epix|אפיקס)$/, marq: /^(marq|מארק|מרק)$/, tactix: /^(tactix|טקטיקס)$/,
+  enduro: /^(enduro|אנדורו|אינדורו)$/, epix: /^(epix|אפיקס)$/, marq: /^(marq|מארק|מרק)$/, tactix: /^(tactix|טקטיקס)$/,
   quatix: /^(quatix|קוואטיקס|קואטיקס)$/, lily: /^(lily|לילי)$/, approach: /^(approach|אפרוץ)$/, descent: /^(descent|דיסנט)$/,
 };
 const familyOf = (word) => Object.keys(FAMILIES).find((f) => FAMILIES[f].test(word)) || null;
@@ -267,10 +268,12 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
   const typed = normalize(query);
   const intended = meant(typed, visible);
   if (intended) return intended;
+  // The engine reads the search in the catalog's spelling ("פניקס 6" → "fenix 6", "forerunner55" → "forerunner 55").
+  const canonical = canonicalQuery(query), search = () => (canonical && canonical !== typed ? engine(canonical) : engine());
   // "שעון ספורט" finds only titles holding those words; the best-selling watches (Instinct 3 Tactical, Forerunner 165/265)
   // join the list, and orderForShoppers puts one of each model first.
   if (isBroadWatchQuery(query)) {
-    const result = await engine(), have = new Set(result.matches.map((p) => String(p.id)));
+    const result = await search(), have = new Set(result.matches.map((p) => String(p.id)));
     const extra = bestSellerPicks(visible).filter((p) => !have.has(String(p.id)));
     return extra.length ? { ...result, matches: [...result.matches, ...extra], total: result.matches.length + extra.length } : result;
   }
@@ -283,32 +286,32 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
   if (isPartNumber(query)) {
     const found = findByPartNumber(query, visible);
     if (found.length) return answer('part-number', inStockFirst(found));
-    return named() ? engine() : answer('part-number', [], 'לא נמצא באתר מוצר עם המק"ט הזה.');
+    return named() ? search() : answer('part-number', [], 'לא נמצא באתר מוצר עם המק"ט הזה.');
   }
   if (isForeignCode(query)) {
     const found = findByPartNumber(query, visible);
     if (found.length) return answer('part-number', inStockFirst(found));
-    return named() ? engine() : answer('part-number', [], 'לא נמצא באתר מוצר עם המק"ט הזה.');
+    return named() ? search() : answer('part-number', [], 'לא נמצא באתר מוצר עם המק"ט הזה.');
   }
   if (looksLikeGarminServiceQuery(query) && !named()) {
     return answer('service-query', [], 'זו שאלת שירות. כדאי לפנות לשירות הלקוחות של גארמין ישראל.');
   }
   if (HEART_STRAP_QUERY.test(typed)) {
-    const result = await engine(), found = result.matches.filter(isHeartStrap);
+    const result = await search(), found = result.matches.filter(isHeartStrap);
     if (found.length) return { ...result, matches: found, total: found.length };
     // The engine answered with watches sold "with a strap" and no heart-rate strap at all ("רצועת מד דופק", 29.11).
     const straps = visible.filter(isHeartStrap);
     return straps.length ? answer('store-meaning', inStockFirst(straps)) : result;
   }
   const wanted = parseBandQuery(query);
-  if (!wanted) return engine();
+  if (!wanted) return search();
   const bands = visible.filter(isWatchBand);
   if (!wanted.unknown.length) {
     const decided = bandAnswer(wanted, bands);
     if (decided) return decided;
   }
   // Words or a model the table does not know: the engine searches, and only watch bands it verified may be shown.
-  const result = await engine();
+  const result = await search();
   const unverified = result.metadata?.closestFallback && wanted.family;
   const matches = unverified ? [] : result.matches.filter(isWatchBand);
   return { ...result, matches, total: matches.length, status: matches.length ? result.status : 'empty',

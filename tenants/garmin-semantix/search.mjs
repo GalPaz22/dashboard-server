@@ -126,7 +126,8 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
   const limit=request.limit??(await published(moduleStore)).profile?.pipeline?.pageSize??12;if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
   const rt=await current(collection,moduleStore);
-  const engine=async()=>{let r=await rt.search({query:request.query,limit:50});const all=[...r.matches];
+  // The guard may pass the search in the catalog's spelling; the shopper's own words stay in the request.
+  const engine=async(query=request.query)=>{let r=await rt.search({query,limit:50});const all=[...r.matches];
    while(r.nextCursor&&all.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});all.push(...r.matches);}return {...r,matches:all};};
   // Service questions, part numbers and watch bands have rules of their own (tenants/garmin/search-guard.mjs).
   const r=await guardGarminSearch({query:request.query,products:rt.products,profile:rt.profile,engine}),matches=r.matches;
