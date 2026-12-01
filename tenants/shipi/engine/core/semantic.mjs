@@ -67,7 +67,10 @@ export function createSearchService(products, client, generate, {ttlMs=600000,ma
     const ranked=applyRanking(result.matches,client.rankingRules,key);if(ranked.applied.length)result={...result,matches:ranked.matches,metadata:{...result.metadata,ranking:ranked.applied}};
     if(hooks?.has('rerank')&&result.matches.length){try{result={...result,matches:await hooks.rerank(result.matches,key),metadata:{...result.metadata,functions:[...(result.metadata?.functions||[]),'rerank']}};}catch(e){result={...result,metadata:{...result.metadata,functionErrors:[...(result.metadata?.functionErrors||[]),'rerank: '+e.message]}};}}
     // Shipi can opt into always returning sellable alternatives, even after its exact-match guard.
-    if(client.hookData?.shipiSearchRules?.alwaysResults===true){
+    // A barcode (8–14 digits) names one product: if the store doesn't have it, show nothing rather than unrelated items.
+    const barcode=/^\d{8,14}$/.test(key.replace(/\bsx[a-z]+0[a-z0-9]+\b/g,'').trim());
+    if(barcode&&result.metadata?.closestFallback)result={...result,matches:[],metadata:{...result.metadata,barcodeNoFill:true}};
+    if(client.hookData?.shipiSearchRules?.alwaysResults===true&&!barcode){
       if(!result.matches.length&&visible.length){
         result=await closest(key,result,false);
         if(hooks?.has('rerank'))try{result={...result,matches:await hooks.rerank(result.matches,key)};}catch{}
