@@ -100,5 +100,8 @@ test('a query typed on the wrong keyboard layout, with a stray final ה or a los
  assert.equal(rt.repairQuery('יםמקט'),'honey');
  // Known words, short forms of catalog words, real Hebrew and codes are left as typed.
  for(const q of ['טחינה','שמר יבש','אקטימל','7290012637254','וסב'])assert.equal(rt.repairQuery(q),q);
- assert.equal(rt.repairQuery('וסברה',{typing:true}),'וסברה');
+ // The word being typed: a lost first letter only when nothing in the catalog begins with it.
+ assert.equal(rt.repairQuery('וסברה',{typing:true}),'כוסברה');assert.equal(rt.repairQuery('וסב',{typing:true}),'וסב');
+ const tomato=createDraftRuntime({id:'carmella',url:'https://www.carmella.co.il/',platform:'woocommerce',catalog:{products:[row('a','עגבניה תמר'),row('b','עגבניה שרי'),row('c','עגבניות מגי'),row('d','מלפפון')]}},{number:1,profile:client});
+ assert.ok((await tomato.suggest('עגבן')).matches.slice(0,3).every(p=>['a','b','c'].includes(p.id)));
 });

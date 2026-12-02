@@ -57,6 +57,7 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  // keyboard layout ("yjhbv" = "טחינה", "יםמקט" = "honey"), a stray ה after a final yod ("זרעיה" = "זרעי"), or the first
  // letter lost ("וסברה" = "כוסברה"). A word the catalog knows is never touched, nor numbers or codes.
  const E2H={q:'/',w:"'",e:'ק',r:'ר',t:'א',y:'ט',u:'ו',i:'ן',o:'ם',p:'פ',a:'ש',s:'ד',d:'ג',f:'כ',g:'ע',h:'י',j:'ח',k:'ל',l:'ך',';':'ף',z:'ז',x:'ס',c:'ב',v:'ה',b:'נ',n:'מ',m:'צ',',':'ת','.':'ץ'};
+ const FINAL={'ך':'כ','ם':'מ','ן':'נ','ף':'פ','ץ':'צ'};
  const H2E=Object.fromEntries(Object.entries(E2H).map(([a,b])=>[b,a]));
  function repairQuery(query,{typing=false}={}){
   if(typeof query!=='string'||!query.trim())return query;
@@ -67,7 +68,10 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
    if(/^[a-z;,.'/]+$/i.test(word)){const he=[...word.toLowerCase()].map(c=>E2H[c]??c).join('');return known(normalize(he))?he:word;}
    if(!/[א-ת]/.test(word))return word;
    if(/יה$/.test(w)&&known(w.slice(0,-1)))return w.slice(0,-1);
-   if(!(typing&&i===words.length-1)&&w.length>=3&&!['ים','ה','ות','י','ת'].some(x=>known(w+x))){let best=null;for(const l of 'אבגדהוזחטיכלמנסעפצקרשת'){const n=titled[l+w]?.length||0;if(n>=3&&n>(best?.n||0))best={w:l+w,n};}if(best)return best.w;}
+   const typed=typing&&i===words.length-1,soft=w.replace(/[ךםןףץ]$/,c=>FINAL[c]);
+   // The word being typed lacks its first letter only when no catalog word begins with it ("נגו" → "מנגו", not "נגוע").
+   if(typed&&Object.keys(titled).some(t=>t.startsWith(soft)))return word;
+   if(w.length>=3&&!['ים','ה','ות','י','ת'].some(x=>known(w+x))){let best=null;for(const l of 'אבגדהוזחטיכלמנסעפצקרשת'){const n=titled[l+w]?.length||0;if(n>=3&&n>(best?.n||0))best={w:l+w,n};}if(best)return best.w;}
    const en=[...word].map(c=>H2E[c]??c).join('').toLowerCase();
    // Hebrew never writes a final letter inside a word ("דקמדשאןםמשך"): such keys were meant in English.
    if(/^[a-z]{3,}$/.test(en)&&(known(en)||/[ךםןףץ](?=[\u05d0-\u05ea])/.test(word)&&(en.match(/[aeiouy]/g)||[]).length/en.length>=0.3))return en;
@@ -83,7 +87,9 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  async function finishLastWord(typed,limit){
   // Title words only: descriptions and departments share words with everything ("ממרחים" beside "אגוזי").
   const titled=titleWords();
-  const raw=clean(typed),last=raw.at(-1)||'';
+  const raw=clean(typed);let last=raw.at(-1)||'';
+  // A word still being typed ends in a final letter ("עגבן") that the catalog's words carry in its regular form ("עגבניה").
+  if(/[ךםןףץ]$/.test(last)&&!Object.hasOwn(titleWords(),last))last=raw[raw.length-1]=last.replace(/[ךםןףץ]$/,c=>FINAL[c]);
   if(last.length<(raw.length>1?1:2)||/^\d+$/.test(last))return null;
   // With words before it, only endings that stand beside those words in some product count, most shared first.
   const keys=Object.keys(titled),before=raw.slice(0,-1).map(w=>new Set(keys.filter(t=>t.startsWith(w)||t.length>=3&&w.startsWith(t)).flatMap(t=>titled[t])));
