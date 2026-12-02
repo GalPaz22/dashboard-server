@@ -76,3 +76,10 @@ test('legacy and modern exclusion filters preserve metadata and never affect unr
 test('an explicitly arranged exact query wins over a longer Hebrew prefix phrase',async()=>{
  const {findPinnedRuleForQuery}=await import('./pinned-matching.mjs');const fuzzy={query:'לנשים',productIds:['1']},exact={query:'נשים',matchType:'exact',productIds:['2']};assert.equal(findPinnedRuleForQuery('נשים',{pinnedResults:[fuzzy,exact]}),exact);
 });
+
+test('catalog visibility "hidden" drops a product except for stores whose storefront sells such products', async () => {
+  const rows = [row(1), row(2, { catalog_visibility: 'hidden' }), row(3, { catalog_visibility: 'hidden', hidden: true })];
+  const run = store => applyMerchantRanking({ collection: collection(rows), matches: [{ id: '1' }, { id: '2' }, { id: '3' }], query: 'potato', store });
+  assert.deepEqual((await run({ dbName: 'garmin' })).map(p => p.id), ['1']);
+  assert.deepEqual((await run({ dbName: 'carmella' })).map(p => p.id), ['1', '2']);
+});

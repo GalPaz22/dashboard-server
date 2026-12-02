@@ -25,8 +25,9 @@ export function adaptRow(row){
  return {id:String(row.id??row._id),name:row.name||row.title||'',sku:String(row.sku||''),url:row.url||row.permalink,image:row.image||row.images?.[0]?.src||row.images?.[0]||null,
   price:number(row.price),regularPrice:number(row.regularPrice??row.regular_price),currency:row.currency||null,
   stockStatus:row.stockStatus||row.stock_status||'unknown',status:row.status||'ACTIVE',
-  // Hidden as the studio imports it: the store's own flag, "not in store", or a catalog visibility of "hidden".
-  hidden:row.hidden===true||row.notInStore===true||row.catalog_visibility==='hidden',
+  // Hidden: the store's own flag or "not in store". Carmella's storefront sells products whose WooCommerce catalog
+  // visibility is "hidden" (about 3,000, potatoes among them), so that field does not hide anything here.
+  hidden:row.hidden===true||row.notInStore===true,
   categories:strings(row.categories?.length?row.categories:row.category),tags:[...new Set([...strings(row.tags),...strings(row.siteTags)])],
   description:String(row.description||row.short_description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
 }

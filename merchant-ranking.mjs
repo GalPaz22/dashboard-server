@@ -3,7 +3,10 @@ import { ObjectId } from 'mongodb';
 import { findPinnedRuleForQuery } from './pinned-matching.mjs';
 
 const aliases = value => [...new Set([String(value), String(value).split(':').pop()])];
-const visible = row => row && row.hidden !== true && row.notInStore !== true && row.catalog_visibility !== 'hidden'
+// Stores whose storefront shows products that WooCommerce marks catalog_visibility "hidden" (Carmella sells them).
+const CATALOG_VISIBILITY_IGNORED = new Set(['carmella']);
+const visible = (row, store = {}) => row && row.hidden !== true && row.notInStore !== true
+  && (row.catalog_visibility !== 'hidden' || CATALOG_VISIBILITY_IGNORED.has(store.dbName))
   && (!row.status || ['ACTIVE', 'active', 'publish', 'published'].includes(row.status));
 const fields = { _id: 1, id: 1, ItemID: 1, itemID: 1, name: 1, title: 1, sku: 1, price: 1, regularPrice: 1, currency: 1, image: 1, images: 1, url: 1, permalink: 1, category: 1, categories: 1, boost: 1, hidden: 1, notInStore: 1, catalog_visibility: 1, status: 1, stockStatus: 1, stock_status: 1 };
 
@@ -12,7 +15,7 @@ const fields = { _id: 1, id: 1, ItemID: 1, itemID: 1, name: 1, title: 1, sku: 1,
 export async function applyMerchantRanking({ collection, matches, query, store = {} }) {
   const pins = findPinnedRuleForQuery(query, store)?.productIds || [];
   const excluded = new Set((store.excludedProductIds || []).map(String));
-  const allowed = row => visible(row) && ![row._id, row.id].some(id => id != null && excluded.has(String(id)));
+  const allowed = row => visible(row, store) && ![row._id, row.id].some(id => id != null && excluded.has(String(id)));
   const ids = [...new Set([...matches.map(p => p.id ?? p._id), ...pins].filter(id => id != null).flatMap(aliases))];
   if (!ids.length) return [];
   const values = ids.flatMap(id => Number.isFinite(Number(id)) ? [id, Number(id)] : [id]);
