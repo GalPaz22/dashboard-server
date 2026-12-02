@@ -50,14 +50,39 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  // it — the tenant's ranking rules (boost / bury) for the words it was found with — then products whose title carries
  // the typed words come before products that only mention them elsewhere, out-of-stock products go last under that
  // policy, and the tenant's rerank function (if any) has the last word.
+ const clean=s=>normalize(s).replace(/[^\p{L}\p{N}\s]/gu,' ').split(' ').filter(Boolean);
+ // Title word → ids of the products whose title carries it, for the catalog suggestions are made from.
+ function titleWords(){if(titleTerms?.list!==suggestList){const terms={};for(const p of suggestList)for(const w of new Set(clean(p.title)))(terms[w]??=[]).push(p.id);titleTerms={list:suggestList,terms};}return titleTerms.terms;}
+ // A word the catalog does not know is repaired when one reading of the same keys is a catalog word: typed on the other
+ // keyboard layout ("yjhbv" = "טחינה", "יםמקט" = "honey"), a stray ה after a final yod ("זרעיה" = "זרעי"), or the first
+ // letter lost ("וסברה" = "כוסברה"). A word the catalog knows is never touched, nor numbers or codes.
+ const E2H={q:'/',w:"'",e:'ק',r:'ר',t:'א',y:'ט',u:'ו',i:'ן',o:'ם',p:'פ',a:'ש',s:'ד',d:'ג',f:'כ',g:'ע',h:'י',j:'ח',k:'ל',l:'ך',';':'ף',z:'ז',x:'ס',c:'ב',v:'ה',b:'נ',n:'מ',m:'צ',',':'ת','.':'ץ'};
+ const H2E=Object.fromEntries(Object.entries(E2H).map(([a,b])=>[b,a]));
+ function repairQuery(query,{typing=false}={}){
+  if(typeof query!=='string'||!query.trim())return query;
+  const terms=suggestIndex.terms||{},known=w=>Object.hasOwn(terms,w),titled=titleWords();
+  const words=query.trim().split(/\s+/);if(words.length>8)return query;
+  const out=words.map((word,i)=>{
+   const w=normalize(word).replace(/[^\p{L}\p{N}]/gu,'');if(w.length<2||/\d/.test(word)||known(w))return word;
+   if(/^[a-z;,.'/]+$/i.test(word)){const he=[...word.toLowerCase()].map(c=>E2H[c]??c).join('');return known(normalize(he))?he:word;}
+   if(!/[א-ת]/.test(word))return word;
+   if(/יה$/.test(w)&&known(w.slice(0,-1)))return w.slice(0,-1);
+   if(!(typing&&i===words.length-1)&&w.length>=3&&!['ים','ה','ות','י','ת'].some(x=>known(w+x))){let best=null;for(const l of 'אבגדהוזחטיכלמנסעפצקרשת'){const n=titled[l+w]?.length||0;if(n>=3&&n>(best?.n||0))best={w:l+w,n};}if(best)return best.w;}
+   const en=[...word].map(c=>H2E[c]??c).join('').toLowerCase();
+   // Hebrew never writes a final letter inside a word ("דקמדשאןםמשך"): such keys were meant in English.
+   if(/^[a-z]{3,}$/.test(en)&&(known(en)||/[ךםןףץ](?=[\u05d0-\u05ea])/.test(word)&&(en.match(/[aeiouy]/g)||[]).length/en.length>=0.3))return en;
+   return word;});
+  // A mixed answer (one word turned to English, the next kept in Hebrew) is a worse guess than the query as typed.
+  const english=out.filter((w,i)=>w!==words[i]&&/^[a-z]+$/.test(w)).length;
+  if(english&&out.some((w,i)=>w===words[i]&&/[א-ת]/.test(w)))return out.map((w,i)=>/^[a-z]+$/.test(w)&&w!==words[i]?words[i]:w).join(' ');
+  return out.join(' ');
+ }
  // An unfinished last word ("תפוח אדמ", "ארטיש") is not a word of the catalog, so the literal query reads as something
  // else (apples). The catalog's words that begin with it are tried as whole queries — each rewritten, ranked and reranked
  // as its own search — and products whose title reads the typed words in order come first; the literal query only fills.
  async function finishLastWord(typed,limit){
-  const clean=s=>normalize(s).replace(/[^\p{L}\p{N}\s]/gu,' ').split(' ').filter(Boolean);
   // Title words only: descriptions and departments share words with everything ("ממרחים" beside "אגוזי").
-  if(titleTerms?.list!==suggestList){const terms={};for(const p of suggestList)for(const w of new Set(clean(p.title)))(terms[w]??=[]).push(p.id);titleTerms={list:suggestList,terms};}
-  const titled=titleTerms.terms;
+  const titled=titleWords();
   const raw=clean(typed),last=raw.at(-1)||'';
   if(last.length<(raw.length>1?1:2)||/^\d+$/.test(last))return null;
   // With words before it, only endings that stand beside those words in some product count, most shared first.
@@ -95,6 +120,7 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
   if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   let q=typeof query==='string'?query.trim().slice(0,300):'';if(normalize(q).length<2)return {query:q,matches:[],total:0};
   if(prepareProducts)await prepareProducts();
+  if(prepareProducts)await prepareProducts();q=repairQuery(q,{typing:true});
   const unfinished=await finishLastWord(q,limit);if(unfinished)return unfinished;
   if(hooks?.has('rewriteQuery'))try{q=String(await hooks.rewriteQuery(q)||q);}catch{}
   // One row per title: catalogs carry the same product under more than one id.
@@ -124,7 +150,8 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
   const functions=[];if(hooks?.has('rerank')&&ranked.length)try{ranked=await hooks.rerank(ranked.slice(0,Math.max(limit*3,24)),q);functions.push('rerank');}catch{}
   return {query:q,matches:ranked.slice(0,limit),total:ranked.length,plan:literal?.plan||null,completed,ranking:[...applied],functions};
  }
- return {search,suggest,autocomplete:query=>autocomplete(products,profile,query),get products(){return products;},profile,get index(){return index;},functions:hooks?.names||[],get functionError(){return hookError;}};
+ const answer=async request=>{if(request&&typeof request.query==='string'){if(prepareProducts)await prepareProducts();request={...request,query:repairQuery(request.query)};}return search(request);};answer.ready=search.ready;
+ return {search:answer,suggest,repairQuery,autocomplete:query=>autocomplete(products,profile,query),get products(){return products;},profile,get index(){return index;},functions:hooks?.names||[],get functionError(){return hookError;}};
 }
 export function indexDefinition(profile={}) {
  const fields={name:[{type:'string'},{type:'autocomplete'}],id:{type:'token'},sku:{type:'token'},mpn:{type:'token'},gtin:{type:'token'},variants:{type:'document',dynamic:false,fields:{id:{type:'token'},sku:{type:'token'},mpn:{type:'token'},gtin:{type:'token'}}},description:{type:'string'},specifications:{type:'document',dynamic:true},tenantId:{type:'token'},categories:{type:'token'},tags:{type:'token'},colors:{type:'token'},finishes:{type:'token'},productType:{type:'token'},price:{type:'number'},stockStatus:{type:'token'},hidden:{type:'boolean'}};

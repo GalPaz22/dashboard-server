@@ -87,3 +87,18 @@ test('autocomplete finishes an unfinished last word from title words that stand 
  assert.equal((await rt.suggest('חלב שק')).matches[0].id,'almond');
  const whole=await rt.suggest('תפוח');assert.ok(whole.matches[0].id.startsWith('apple'));assert.deepEqual(whole.completed,[]);
 });
+
+test('a query typed on the wrong keyboard layout, with a stray final ה or a lost first letter is read as the catalog word',async()=>{
+ const runtime=process.env.CARMELLA_SEARCH_RUNTIME?pathToFileURL(process.env.CARMELLA_SEARCH_RUNTIME).href:new URL('./tenants/carmella/engine/runtime.mjs',import.meta.url).href;
+ const {createDraftRuntime}=await import(runtime),client={...profile(true),tenantId:'carmella',badgeRules:[],badgeCandidates:{},pipeline:{}};
+ const row=(id,name,extra={})=>({id,name,status:'ACTIVE',stockStatus:'instock',categories:[],tags:[],price:10,...extra});
+ const products=[row('t1','טחינה גולמית'),row('t2','טחינה משומשום מלא'),row('c1','כוסברה ארוזה'),row('c2','כוסברה טחונה'),row('c3','כוסברה אורגנית'),row('s1','זרעי שומשום'),row('h1','דבש פרחים',{description:'Wildflower honey'}),row('y1','שמרים יבשים'),row('m1','מלח משמר'),row('m2','לימון משמר'),row('m3','זית משמר')];
+ const rt=createDraftRuntime({id:'carmella',url:'https://www.carmella.co.il/',platform:'woocommerce',catalog:{products}},{number:1,profile:client});await rt.suggest('טח');
+ assert.equal(rt.repairQuery('yjhbv'),'טחינה');
+ assert.equal(rt.repairQuery('זרעיה שומשום'),'זרעי שומשום');
+ assert.equal(rt.repairQuery('וסברה'),'כוסברה');
+ assert.equal(rt.repairQuery('יםמקט'),'honey');
+ // Known words, short forms of catalog words, real Hebrew and codes are left as typed.
+ for(const q of ['טחינה','שמר יבש','אקטימל','7290012637254','וסב'])assert.equal(rt.repairQuery(q),q);
+ assert.equal(rt.repairQuery('וסברה',{typing:true}),'וסברה');
+});
