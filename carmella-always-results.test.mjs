@@ -69,3 +69,21 @@ test('without minResults a short list is left as it is',async()=>{
  const search=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'matched',plan:{terms:[]},matches:[products[0]],total:1})});
  const r=await search({query:'כיסוי',limit:12});assert.deepEqual(r.matches.map(p=>p.id),['one']);assert.equal(r.metadata.filledAlternatives,undefined);
 });
+
+test('autocomplete finishes an unfinished last word from title words that stand beside the typed ones',async()=>{
+ const runtime=process.env.CARMELLA_SEARCH_RUNTIME?pathToFileURL(process.env.CARMELLA_SEARCH_RUNTIME).href:new URL('./tenants/carmella/engine/runtime.mjs',import.meta.url).href;
+ // Like the store's policy: a query that opens with "תפוח" (not "תפוח אדמה") asks for apples, and rerank keeps what fits.
+ const kind="const kind=q=>/^תפוח אדמה/.test(q)?'potato':/^תפוח/.test(q)?'apple':null;";
+ const hooks={transformProduct:{code:"function transformProduct(p){const k=/^תפוח אדמה/.test(p.title)?'potato':/^תפוח/.test(p.title)?'apple':null;return k?{...p,tags:[...(p.tags||[]),'sxguard0kind'+k]}:p;}"},
+  rewriteQuery:{code:kind+"function rewriteQuery(q){const k=kind(q);return k?q+' sxguard0kind'+k:q;}"},
+  rerank:{code:"function rerank(ms,q){const t=(q.match(/sxguard0[a-z0-9]+/g)||[]),ok=ms.filter(p=>t.every(x=>(p.tags||[]).includes(x)));return (ok.length?ok:ms).map(p=>p.id);}"}};
+ const {createDraftRuntime}=await import(runtime),client={...profile(true),tenantId:'carmella',badgeRules:[],badgeCandidates:{},pipeline:{},hooks};
+ const row=(id,name,extra={})=>({id,name,status:'ACTIVE',stockStatus:'instock',categories:[],tags:[],price:10,...extra});
+ const products=[...['גאלה','פינק ליידי','סמית','חרמון','דלישס','סטארק','אדום','ירוק','מוזהב'].map((v,i)=>row('apple'+i,'תפוח עץ '+v)),row('potato1','תפוח אדמה אדום'),row('potato2','תפוח אדמה לבן'),
+  row('mold','תבנית סיליקון לעוגה',{description:'ארטישוק ארטישוק ארטישוק'}),row('art','ארטישוק טרי'),row('art2','ארטישוק מתובל'),row('almond','חלב שקדים'),row('cheese','גבינה מחלב בקר')];
+ const rt=createDraftRuntime({id:'carmella',url:'https://www.carmella.co.il/',platform:'woocommerce',catalog:{products}},{number:1,profile:client});
+ const potato=await rt.suggest('תפוח אדמ');assert.deepEqual(potato.matches.slice(0,2).map(p=>p.id).sort(),['potato1','potato2']);assert.ok(potato.completed.includes('אדמה'));
+ const art=await rt.suggest('ארטיש');assert.ok(['art','art2'].includes(art.matches[0].id));assert.ok(art.matches.findIndex(p=>p.id==='mold')<0||art.matches.findIndex(p=>p.id==='mold')>1);
+ assert.equal((await rt.suggest('חלב שק')).matches[0].id,'almond');
+ const whole=await rt.suggest('תפוח');assert.ok(whole.matches[0].id.startsWith('apple'));assert.deepEqual(whole.completed,[]);
+});

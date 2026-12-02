@@ -31,11 +31,12 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  let hooks=null,hookError=null;if(hasHooks(profile))try{hooks=createHookRunner(profile.hooks,profile.hookData,{tenant:project.id});}catch(e){hookError=e.message;}
  const service=(list,listRetrieve=retrieve)=>createSearchService(list,profile,generate,{...profile.pipeline,maxEntries:10,retrieve:listRetrieve,rankCandidates,hooks});
  let search=service(products);
- let suggestIndex=index,suggestRetrieve=retrieve,prepareProducts=null;
+ let suggestIndex=index,suggestRetrieve=retrieve,prepareProducts=null,suggestList=products,titleTerms=null;
  if(hooks?.has('transformProduct')){let base=search;let ready=null;
   const prepare=()=>ready??=hooks.transformProducts(products).then(list=>{
    suggestIndex=buildSearchIndex(list,profile.version);
    suggestRetrieve=overrideRetrieve||createIndexRetriever(list,profile,suggestIndex);
+   suggestList=list;titleTerms=null;
    // A long-lived module keeps one catalog: holding the untransformed one too cost Shipi 216 MB of a 1 GB heap (Nov 2026).
    if(releaseBase){products=list;index=suggestIndex;retrieve=suggestRetrieve;base=null;project.productCards=null;}
    return service(list,suggestRetrieve);
@@ -49,10 +50,52 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  // it — the tenant's ranking rules (boost / bury) for the words it was found with — then products whose title carries
  // the typed words come before products that only mention them elsewhere, out-of-stock products go last under that
  // policy, and the tenant's rerank function (if any) has the last word.
+ // An unfinished last word ("תפוח אדמ", "ארטיש") is not a word of the catalog, so the literal query reads as something
+ // else (apples). The catalog's words that begin with it are tried as whole queries — each rewritten, ranked and reranked
+ // as its own search — and products whose title reads the typed words in order come first; the literal query only fills.
+ async function finishLastWord(typed,limit){
+  const clean=s=>normalize(s).replace(/[^\p{L}\p{N}\s]/gu,' ').split(' ').filter(Boolean);
+  // Title words only: descriptions and departments share words with everything ("ממרחים" beside "אגוזי").
+  if(titleTerms?.list!==suggestList){const terms={};for(const p of suggestList)for(const w of new Set(clean(p.title)))(terms[w]??=[]).push(p.id);titleTerms={list:suggestList,terms};}
+  const titled=titleTerms.terms;
+  const raw=clean(typed),last=raw.at(-1)||'';
+  if(last.length<(raw.length>1?1:2)||/^\d+$/.test(last))return null;
+  // With words before it, only endings that stand beside those words in some product count, most shared first.
+  const keys=Object.keys(titled),before=raw.slice(0,-1).map(w=>new Set(keys.filter(t=>t.startsWith(w)||t.length>=3&&w.startsWith(t)).flatMap(t=>titled[t])));
+  const together=t=>before.length?titled[t].filter(id=>before.every(b=>b.has(id))).length:titled[t].length;
+  const terms=keys.filter(t=>t.length>last.length&&t.startsWith(last)).map(t=>[t,together(t)]).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,6).map(x=>x[0]);
+  // A whole word of the catalog ("תפוח") keeps the literal search; a rare one that mostly begins longer words ("עי") does not.
+  const own=Object.hasOwn(titled,last)?titled[last].length:0;if(!terms.length||own>=3&&own*2>=titled[terms[0]].length)return null;
+  const rewrite=async x=>{if(hooks?.has('rewriteQuery'))try{return String(await hooks.rewriteQuery(x)||x);}catch{}return x;};
+  const always=profile.hookData?.catalogSearchRules?.alwaysResults===true||profile.hookData?.shipiSearchRules?.alwaysResults===true;
+  const seen=new Set(),titles=new Set(),rows=[],applied=new Set(),completed=[],functions=new Set();let plan=null;
+  const group=async(q,g)=>{const r=await suggestRetrieve(q);plan??=r?.plan||null;const ranked=applyRanking(r?.matches||[],profile.rankingRules,q);for(const n of ranked.applied)applied.add(n);
+   let list=ranked.matches;if(hooks?.has('rerank')&&list.length)try{list=await hooks.rerank(list.slice(0,Math.max(limit*3,24)),q);functions.add('rerank');}catch{}
+   const required=q.match(/\bsxguard0[a-z0-9]+\b/g)||[],forbidden=(q.match(/\bsxavoid0[a-z0-9]+\b/g)||[]).map(t=>t.replace(/^sxavoid0/,'sxguard0'));
+   const words=clean(q).filter(w=>!/^sx(?:guard|avoid)0/.test(w));let n=0;
+   for(const p of list){const t=normalize(p.title);if(seen.has(p.id)||titles.has(t))continue;seen.add(p.id);titles.add(t);n++;
+    const off=always&&(required.some(x=>!(p.tags||[]).includes(x))||forbidden.some(x=>(p.tags||[]).includes(x)));
+    rows.push({p:off?{...p,matchQuality:'alternative',alternativeReason:'הצעה קרובה מהקטלוג; יש לבדוק את הדגם והמאפיינים בכותרת.'}:p,g,i:rows.length,tier:Math.max(order(raw,p),order(words,p)),off});}
+   return n;};
+  // 3: the title opens with the typed words; 2: they stand in it in order; 1: each begins a title word.
+  const order=(ws,p)=>{const tw=clean(p.title);if(!ws.length)return 0;const fits=(w,t,end)=>!!t&&(t.startsWith(w)||!end&&(t.length>=3&&w.startsWith(t)||wordMatches(w,[t]))),at=j=>ws.every((w,i)=>fits(w,tw[j+i],i===ws.length-1));
+   if(at(0))return 3;for(let j=1;j<tw.length;j++)if(at(j))return 2;return ws.every((w,i)=>tw.some(t=>fits(w,t,i===ws.length-1)))?1:0;};
+  // Completions the tenant's rules recognize (the rewrite adds a kind or group, not just a required word) go first.
+  const known=q=>(q.match(/\bsx(?:guard|avoid)0[a-z0-9]+\b/g)||[]).some(t=>!/^sx(?:guard|avoid)0term/.test(t));
+  const asked=await Promise.all(terms.map(async(t,j)=>{const q=await rewrite([...typed.trim().split(/\s+/).slice(0,-1),t].join(' '));return {t,q,j,k:known(q)};}));
+  for(const [g,a] of asked.sort((a,b)=>b.k-a.k||a.j-b.j).entries())if(await group(a.q,g))completed.push(a.t);
+  if(!rows.length)return null;
+  await group(await rewrite(typed),terms.length);
+  // Titles that read the typed words in order first, then by completion, then the order each search gave.
+  let ranked=rows.sort((a,b)=>(a.off-b.off)||(b.tier>=2)-(a.tier>=2)||a.g-b.g||b.tier-a.tier||a.i-b.i).map(x=>x.p);
+  if(stockPolicy(profile)==='last')ranked=[...ranked.filter(p=>p.stockStatus==='instock'),...ranked.filter(p=>p.stockStatus!=='instock')];
+  return {query:typed,matches:ranked.slice(0,limit),total:ranked.length,plan,completed,ranking:[...applied],functions:[...functions]};
+ }
  async function suggest(query,{limit=8}={}){
   if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   let q=typeof query==='string'?query.trim().slice(0,300):'';if(normalize(q).length<2)return {query:q,matches:[],total:0};
   if(prepareProducts)await prepareProducts();
+  const unfinished=await finishLastWord(q,limit);if(unfinished)return unfinished;
   if(hooks?.has('rewriteQuery'))try{q=String(await hooks.rewriteQuery(q)||q);}catch{}
   // One row per title: catalogs carry the same product under more than one id.
   const seen=new Set(),titles=new Set(),matches=[],applied=new Set();
