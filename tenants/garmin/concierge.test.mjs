@@ -34,7 +34,7 @@ test('Garmin instructions carry the square watch, same-kind alternatives and ser
 test('the Garmin prompt says what to search before claiming the store lacks something', async () => {
   const {buildSystemPrompt} = await import('../../concierge.mjs');
   const prompt = buildSystemPrompt({dbName: 'garmin'});
-  for (const rule of ['Cadence Sensor', 'לא מצאתי אותו כרגע באתר', 'QuickFit 26', 'גלישת רוח']) assert.match(prompt, new RegExp(rule));
+  for (const rule of ['Cadence Sensor', 'לא נמכר כרגע באתר', 'QuickFit 26', 'גלישת רוח']) assert.match(prompt, new RegExp(rule));
 });
 
 test('a service search is told apart from a product search', async () => {
@@ -148,6 +148,19 @@ test('a band search for a named watch offers only the widths that fit, and says 
 test('the Garmin prompt covers feature searches, QuickFit 20, models not found and ordering', async () => {
   const {garminConciergeInstructions} = await import('./concierge.mjs');
   const text = garminConciergeInstructions({dbName: 'garmin'});
-  for (const must of ['חיפוש לפי תכונה', 'sort: price_asc לפני שאתה עונה', 'Venu 4, Forerunner 970', 'QuickFit קיימות ברוחב 20, 22 ו-26', 'לא מצאתי אותו באתר', 'להוסיף לסל ולהמשיך להזמנה'])
+  for (const must of ['חיפוש לפי תכונה', 'sort: price_asc לפני שאתה עונה', 'Venu 4, Forerunner 970', 'QuickFit קיימות ברוחב 20, 22 ו-26', 'לא נמכר כרגע באתר', 'להוסיף לסל ולהמשיך להזמנה'])
     assert.ok(text.includes(must), must);
+});
+
+test('the Garmin concierge may recommend sold-out models and answer about models the store does not sell', async () => {
+  const {buildSystemPrompt} = await import('../../concierge.mjs');
+  const garmin = buildSystemPrompt({dbName: 'garmin'});
+  assert.match(garmin, /שירות מעל הכל/);
+  assert.match(garmin, /מוצר שאזל מותר להמליץ עליו/);
+  assert.match(garmin, /Forerunner 255/);
+  assert.doesNotMatch(garmin, /המלץ רק על מוצרים שנמצאים במלאי/);
+  // Other stores keep the in-stock rule.
+  const other = buildSystemPrompt({dbName: 'beautics'});
+  assert.match(other, /המלץ רק על מוצרים שנמצאים במלאי/);
+  assert.doesNotMatch(other, /שירות מעל הכל/);
 });
