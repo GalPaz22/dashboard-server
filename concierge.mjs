@@ -1645,6 +1645,8 @@ export async function decideTrigger({ payload, query, store, ctx }) {
 const classified = new Map();
 const CLASSIFY_CACHE = 2000;
 const CLASSIFY_TIMEOUT_MS = 4000;
+const CLASSIFY_RETRY_DELAY_MS = 400;
+const CLASSIFY_RETRY_TIMEOUT_MS = 2500;
 const CLASSIFY_LIMIT = 30; // per shopper per hour
 
 /** true / false, or null when the model didn't answer in time (treated as "not advice", and not remembered). */
@@ -1657,7 +1659,7 @@ function asksForAdvice(query, visitor, deps) {
 }
 
 /** Mano Vino: "name" (one product or brand), "advice" or "browse"; null when the model didn't answer in time. */
-function manoVinoQueryKind(query, visitor, deps) {
+export function manoVinoQueryKind(query, visitor, deps) {
   return classifySearch(query, visitor, deps, {
     tenant: "manovino", prompt: MANOVINO_CLASSIFY_PROMPT,
     schema: { type: "object", properties: { kind: { type: "string", enum: ["name", "advice", "browse"] } }, required: ["kind"], additionalProperties: false },
@@ -1665,15 +1667,13 @@ function manoVinoQueryKind(query, visitor, deps) {
   });
 }
 
-async function classifySearch(query, visitor, deps, { tenant, prompt, schema, read }) {
-  const key = `${tenant}:${query.toLocaleLowerCase("he")}`;
-  if (classified.has(key)) return classified.get(key);
-  const quota = await consumeQuota(deps, `concierge:classify:${tenant}:${visitor || "anonymous"}`, CLASSIFY_LIMIT, SHOPPER_WINDOW_SECONDS);
-  if (!quota.allowed) return null;
+// One model call, or null when it didn't answer (timeout, error, unreadable JSON). deps.classifyGenerate stands in for
+// the model in tests.
+async function classifyOnce(query, deps, { prompt, schema, read }, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), CLASSIFY_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await getGemini().models.generateContent({
+    const request = {
       model: "gemini-3.5-flash-lite",
       contents: `Search: ${JSON.stringify(query)}`,
       config: {
@@ -1684,17 +1684,37 @@ async function classifySearch(query, visitor, deps, { tenant, prompt, schema, re
         responseJsonSchema: schema,
         thinkingConfig: { thinkingLevel: "MINIMAL" },
       },
-    });
-    const answer = read(JSON.parse(response.text || "{}"));
-    if (classified.size >= CLASSIFY_CACHE) classified.delete(classified.keys().next().value);
-    classified.set(key, answer);
-    return answer;
+    };
+    const response = deps?.classifyGenerate ? await deps.classifyGenerate(request) : await getGemini().models.generateContent(request);
+    return { answer: read(JSON.parse(response.text || "{}")) };
   } catch (err) {
-    console.warn("[CONCIERGE] classify failed:", err.message);
-    return null;
+    return { error: controller.signal.aborted ? `timeout after ${timeoutMs}ms` : err.message };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// A model that doesn't answer once (07.12: two misses in a row on Mano Vino, then 28 of 28 answered in ~1 s) is asked
+// once more after a short pause, so the shopper isn't left without the panel on a passing hiccup. Worst case ~7 s; the
+// page asks after its results are on screen, so a search never waits on this. One quota unit covers both attempts.
+export async function classifySearch(query, visitor, deps, { tenant, prompt, schema, read }) {
+  const key = `${tenant}:${query.toLocaleLowerCase("he")}`;
+  if (classified.has(key)) return classified.get(key);
+  const quota = await consumeQuota(deps, `concierge:classify:${tenant}:${visitor || "anonymous"}`, CLASSIFY_LIMIT, SHOPPER_WINDOW_SECONDS);
+  if (!quota.allowed) return null;
+  let result = await classifyOnce(query, deps, { prompt, schema, read }, CLASSIFY_TIMEOUT_MS);
+  if (result.error) {
+    console.warn(`[CONCIERGE] classify failed (${tenant}), retrying:`, result.error);
+    await new Promise((resolve) => setTimeout(resolve, deps?.classifyRetryDelayMs ?? CLASSIFY_RETRY_DELAY_MS));
+    result = await classifyOnce(query, deps, { prompt, schema, read }, CLASSIFY_RETRY_TIMEOUT_MS);
+    if (result.error) {
+      console.warn(`[CONCIERGE] classify failed again (${tenant}):`, result.error);
+      return null;
+    }
+  }
+  if (classified.size >= CLASSIFY_CACHE) classified.delete(classified.keys().next().value);
+  classified.set(key, result.answer);
+  return result.answer;
 }
 
 // alternatives: the search found nothing that fully matches and the page shows the closest products instead
