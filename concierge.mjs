@@ -45,6 +45,7 @@ import {parseBandQuery, bandsFor, bandSpec, isWatchBand} from './tenants/garmin/
 import {identityForSession, linkSessionIdentity} from './session-identity.mjs';
 import {garminSpecs} from './tenants/garmin/specs.mjs';
 import {garminAssist, canonicalGarminQuery} from './tenants/garmin/assist.mjs';
+import {FOLLOWUP_PROMPT as GARMIN_FOLLOWUP_PROMPT, FOLLOWUP_SCHEMA as GARMIN_FOLLOWUP_SCHEMA, garminFollowups} from './tenants/garmin/followups.mjs';
 import {TOPICS as GARMIN_TOPICS, manualAnswer as garminManual} from './tenants/garmin/knowledge.mjs';
 import {alternativesWorthOpening, bookAbout, CLASSIFY_PROMPT, sameAuthor, conciergeRolloutOpen, isSteimatzky, shownBooks, soldOutNamed, soldOutPossible, steimatzkyConciergeInstructions, worthClassifying} from './tenants/steimatzky/concierge.mjs';
 import {buyable, GAME_DEPARTMENTS, IDENTIFY_PROMPT, IDENTIFY_SCHEMA, notCarriedOpening, similarGames, storeHoldsName} from './tenants/steimatzky/concierge-missing.mjs';
@@ -2549,8 +2550,10 @@ export function createTurnRecorder({ message, opening, trigger }) {
   const tools = [];
   let error = null;
   let compared = null;
+  let suggestions = null;
   return {
     onEvent(event) {
+      if (event.type === "suggestions") suggestions = event.items || null;
       if (event.type === "comparison") compared = (event.products || []).map((p) => ({ product_id: p.product_id, name: p.name ?? null, price: p.price ?? null }));
       if (event.type === "text") reply += event.text || "";
       else if (event.type === "text_reset") reply = "";
@@ -2577,6 +2580,7 @@ export function createTurnRecorder({ message, opening, trigger }) {
           .map((p) => ({ product_id: p.product_id, name: p.name ?? null, price: p.price ?? null, url: p.url ?? null, image: p.image ?? null, ...(p.match_reason ? { match_reason: p.match_reason } : {}) })),
         tools,
         ...(compared ? { comparison: compared } : {}),
+        ...(suggestions?.length ? { suggestions } : {}),
         ...(error ? { error } : {}),
         ...(stopped ? { stopped } : {}),
         ...(rejected ? { rejected } : {}),
@@ -2754,6 +2758,20 @@ function comparisonRequest(compared) {
 <comparison>
 ${serializeToolResult(compared)}
 </comparison>`;
+}
+
+// Garmin: reply buttons under the answer (tenants/garmin/followups.mjs). [] for other stores and on any failure.
+async function followupsFor(ctx, conversation, reply, products) {
+  if (!isGarmin(ctx.store) || !reply) return [];
+  const generate = async (contents, abortSignal) => (await getGemini().models.generateContent({
+    model: "gemini-3.5-flash-lite",
+    contents,
+    config: {
+      abortSignal, systemInstruction: GARMIN_FOLLOWUP_PROMPT, maxOutputTokens: 200,
+      responseMimeType: "application/json", responseJsonSchema: GARMIN_FOLLOWUP_SCHEMA, thinkingConfig: { thinkingLevel: "MINIMAL" },
+    },
+  })).text;
+  return garminFollowups({ shopperTexts: conversation.shopper_texts || [], triggerQuery: conversation.trigger?.query || "", reply, products }, { generate });
 }
 
 function sse(res, event, data) {
@@ -3071,7 +3089,10 @@ export function mountConcierge(app, deps) {
       res.once("close", stopKeepalive);
       let turnResult = null;
       let reply = "", done = null;
+      const shownNow = [];
       const emit = (event) => {
+        if (event.type === "tool_end" && event.tool === "present_products") shownNow.push(...(event.products || []));
+        if (event.type === "comparison") shownNow.push(...(event.products || []));
         recorder.onEvent(event);
         if (signal.aborted) return;
         const { type, ...rest } = event;
@@ -3091,12 +3112,18 @@ export function mountConcierge(app, deps) {
             emit(event);
           },
         });
+        let followups = null;
         if (done && reply && !signal.aborted) {
+          const buttons = unsentLinks(ctx);
+          if (buttons) ctx.pendingLinks = buttons;
+          followups = followupsFor(ctx, conversation, reply, [...shownNow, ...(buttons?.products || [])]);
           const checked = await proofread(reply, ctx, message);
           if (checked.changed) { emit({ type: "text_reset" }); emit({ type: "text", text: checked.text }); }
         }
-        const buttons = done && unsentLinks(ctx);
+        const buttons = done && (ctx.pendingLinks || unsentLinks(ctx));
         if (buttons) emit(buttons);
+        const suggestions = followups ? await followups : [];
+        if (suggestions.length && !signal.aborted) emit({ type: "suggestions", items: suggestions });
         if (done) emit(done);
         recordTurnCost(conversation, turnResult?.usage);
       } catch (err) {
@@ -3124,6 +3151,7 @@ export function mountConcierge(app, deps) {
     let failed = null;
     let turnResult = null;
     let comparison = compared ? ctx.comparison : null;
+    let suggestions = [];
     if (compared) recorder.onEvent({ type: "comparison", ...ctx.comparison });
 
     try {
@@ -3145,8 +3173,11 @@ export function mountConcierge(app, deps) {
       const buttons = !failed && unsentLinks(ctx);
       if (buttons) { recorder.onEvent(buttons); products.push(...buttons.products); }
       if (text && !failed) {
+        const followups = followupsFor(ctx, conversation, text, products);
         const checked = await proofread(text, ctx, message);
         if (checked.changed) { text = checked.text; recorder.onEvent({ type: "text_reset" }); recorder.onEvent({ type: "text", text }); }
+        suggestions = await followups;
+        if (suggestions.length) recorder.onEvent({ type: "suggestions", items: suggestions });
       }
     } catch (err) {
       console.error("[CONCIERGE] chat failed:", err);
@@ -3168,6 +3199,7 @@ export function mountConcierge(app, deps) {
       reply: text,
       products: uniqueProducts,
       ...(comparison ? { comparison: { products: comparison.products, rows: comparison.rows, summary: comparison.summary, more: comparison.more } } : {}),
+      ...(suggestions.length && !failed ? { suggestions } : {}),
       ...(failed ? { error: failed } : {}),
     });
   });
