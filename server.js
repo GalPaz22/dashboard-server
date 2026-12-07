@@ -22,6 +22,7 @@ import {mountRulePublication} from './rule-publication.mjs';
 import { applyExperimentVariant, applyPermanentRules, recordSessionAlias } from './experiments-hook.mjs';
 import { mountConcierge, conciergeSearchTrigger } from './concierge.mjs';
 import { mountVisitorProfiles } from './visitor-profiles.mjs';
+import { createGarminTaste } from './tenants/garmin/taste.mjs';
 import { linkSessionIdentity } from './session-identity.mjs';
 import { createIdentityWebhook } from './identity-webhook.mjs';
 import { liveConciergeSettings } from './concierge-settings.mjs';
@@ -3394,7 +3395,8 @@ app.use((req,res,next)=>{
   return defaultConciergeTrigger(req,res,next);
 });
 mountConcierge(app, conciergeDeps);
-mountVisitorProfiles(app, { express, getStoreConfigByApiKey, getMongoClient });
+const garminTaste = createGarminTaste({ getCollection: async () => (await getMongoClient()).db('garmin').collection('products') });
+mountVisitorProfiles(app, { express, getStoreConfigByApiKey, getMongoClient, tasteSource: (dbName) => (dbName === 'garmin' ? garminTaste : null) });
 
 async function connectToMongoDB(mongodbUri) {
   return await getMongoClient();

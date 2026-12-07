@@ -58,3 +58,62 @@ test('the route writes for a profile store and ignores others', async () => {
   assert.equal(calls[0][0]._id, base.session_id);
   assert.equal(calls[0][2].upsert, true);
 });
+
+import {tasteSignals, tasteIncrements, tasteGrowth, TASTE_HALF_LIFE_MS} from './visitor-profiles.mjs';
+import {productFacets, textFacets, categoryFacets, variationFacets, createGarminTaste} from './tenants/garmin/taste.mjs';
+
+const fr170 = { id: 80949, name: 'Forerunner®170 – שחור/צהוב', categories: [{ slug: 'forerunner', name: 'GARMIN Forerunner' }, { slug: 'running-watch', name: 'שעוני ריצה' }, { slug: 'smart-watches-for-woman', name: 'שעונים חכמים לנשים' }],
+  softCategory: ['שעון עם מוזיקה (Spotify)'], attributes: [{ name: 'צבע', options: ['שחור/צהוב'] }, { name: 'הרכב הרצועה', options: ['סיליקון'] }, { name: 'מסך צבעוני', options: ['AMOLED'] }] };
+
+test('a Garmin product says sport, series, type, colour, material, feature and audience', () => {
+  const f = productFacets(fr170);
+  assert.ok(f.sport['ריצה'] && f.series.Forerunner && f.type['שעון'] && f.colour['שחור'] && f.colour['צהוב']);
+  assert.ok(f.material['סיליקון'] && f.feature.AMOLED && f.feature['מוזיקה'] && f.audience['נשים']);
+  assert.deepEqual(Object.keys(productFacets({ name: 'fēnix® 8 – 47 mm, AMOLED, Titanium' }).colour), [], 'Titanium is not tan');
+  assert.equal(Object.keys(productFacets({ name: 'quatix® 8 - 51 mm, AMOLED' }).type)[0], 'שעון');
+});
+
+test('searches, category pages and chosen variations carry taste too', () => {
+  assert.deepEqual(Object.keys(textFacets('רצועה לונו 4 עור').series), ['Venu']);
+  assert.ok(textFacets('שעון לחייל').sport['שטח וטקטי']);
+  assert.ok(categoryFacets([{ slug: 'diving-watches', name: 'שעוני צלילה' }]).sport['צלילה']);
+  assert.ok(variationFacets('colour: שחור').colour['שחור']);
+});
+
+test('one beacon becomes weighted taste increments; a later signal grows more', async () => {
+  const source = { product: async (id) => (String(id) === '80949' ? productFacets(fr170) : null), categories: categoryFacets, text: textFacets, variation: variationFacets };
+  const b = cleanBeacon({ ...base, ms: 180000, clicks: [{ k: 'add_to_cart', id: '80949' }, { k: 'variation', t: 'צבע: כחול' }] });
+  const signals = await tasteSignals(b, source);
+  assert.equal(signals[0].w, 3, 'view: half on arrival + one for three minutes, times 2');
+  const now = Date.UTC(2026, 11, 1);
+  const inc = tasteIncrements(signals, now);
+  assert.equal(inc['taste.series.Forerunner'], 3 + 4.5);
+  assert.equal(inc['taste.colour.כחול'], 1.5);
+  const later = tasteIncrements(signals, now + TASTE_HALF_LIFE_MS);
+  assert.equal(later['taste.series.Forerunner'], 2 * inc['taste.series.Forerunner']);
+  assert.equal(tasteGrowth(now), 1);
+});
+
+test('the Garmin source reads the catalog once and answers by id', async () => {
+  let reads = 0;
+  const source = createGarminTaste({ getCollection: async () => ({ find: () => ({ toArray: async () => { reads++; return [fr170]; } }) }) });
+  assert.ok((await source.product('80949')).series.Forerunner);
+  assert.equal(await source.product('1'), null);
+  assert.equal(reads, 1);
+});
+
+test('the route adds taste to the profile update', async () => {
+  const calls = [];
+  const collection = { createIndex: async () => {}, updateOne: async (...args) => calls.push(args) };
+  const app = express();
+  mountVisitorProfiles(app, { express,
+    getStoreConfigByApiKey: async () => ({ dbName: 'garmin' }),
+    getMongoClient: async () => ({ db: () => ({ collection: () => collection }) }),
+    tasteSource: () => ({ product: async () => productFacets(fr170), categories: categoryFacets, text: textFacets, variation: variationFacets }) });
+  const server = app.listen(0);
+  await fetch(`http://127.0.0.1:${server.address().port}/profile/beacon`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(base) });
+  await new Promise((r) => setTimeout(r, 50));
+  server.close();
+  assert.ok(calls[0][1].$inc['taste.sport.ריצה'] > 0);
+  assert.ok(calls[0][1].$set.taste_at instanceof Date);
+});

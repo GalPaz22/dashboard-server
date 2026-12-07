@@ -94,11 +94,63 @@ export function profileWrites(beacon, now = new Date()) {
   return writes;
 }
 
+/* --------------------------------------------------------------------------- *
+   Taste (the For you idea): what the visitor is into, as weights on the store's own product dimensions (Garmin:
+   sport, series, type, feature, colour, material, size, audience; tenants/garmin/taste.mjs). Each signal adds its
+   weight to every value its product, search or choice carries. Older interest fades with a 21-day half-life: a weight
+   is stored already multiplied by 2^(age of the epoch / half-life), so later signals count more and the stored
+   values rank exactly as the decayed ones would, with no rewrite. Divide by growth(now) for today's strength.
+\* --------------------------------------------------------------------------- */
+export const TASTE_EPOCH = Date.UTC(2026, 11, 1);
+export const TASTE_HALF_LIFE_MS = 21 * 24 * 60 * 60 * 1000;
+export const tasteGrowth = (now = Date.now()) => 2 ** ((now - TASTE_EPOCH) / TASTE_HALF_LIFE_MS);
+const SIGNAL = { view: 2, category: 1, search: 1.2, add_to_cart: 4.5, stock_check: 3, wishlist: 3, compare: 2, product: 1, variation: 1.5, filter: 1, nav: 0.5 };
+const DWELL_FULL_MS = 3 * 60 * 1000;
+
+/** Weighted facets for one beacon: [{facets, w}], from what the page was and what was clicked on it. */
+export async function tasteSignals(beacon, source) {
+  const signals = [];
+  const dwell = Math.min(beacon.ms, DWELL_FULL_MS) / DWELL_FULL_MS;
+  if (beacon.product) {
+    const facets = await source.product(beacon.product.id);
+    // A product view counts more the longer it was read: half on arrival, up to one and a half after three minutes.
+    if (facets) signals.push({ facets, w: SIGNAL.view * ((beacon.first ? 0.5 : 0) + dwell) });
+  } else if (beacon.type === 'category' && beacon.categories.length) {
+    signals.push({ facets: source.categories(beacon.categories), w: SIGNAL.category * ((beacon.first ? 0.6 : 0) + 0.4 * dwell) });
+  }
+  if (beacon.query && beacon.first) signals.push({ facets: source.text(beacon.query), w: SIGNAL.search });
+  for (const c of beacon.clicks) {
+    const w = SIGNAL[c.k];
+    if (!w) continue;
+    if (c.k === 'variation') { signals.push({ facets: source.variation(c.t || ''), w }); continue; }
+    if (c.k === 'filter' || c.k === 'nav') { if (c.t) signals.push({ facets: source.text(c.t), w }); continue; }
+    const id = c.id || (c.k !== 'product' && beacon.product?.id);
+    const facets = id ? await source.product(id) : c.t ? source.text(c.t) : null;
+    if (facets) signals.push({ facets, w });
+  }
+  return signals;
+}
+
+/** The $inc fields for the signals, already grown for `now`. */
+export function tasteIncrements(signals, now = Date.now()) {
+  const g = tasteGrowth(now), inc = {};
+  for (const { facets, w } of signals) {
+    if (!(w > 0)) continue;
+    for (const [dim, values] of Object.entries(facets || {})) {
+      for (const [value, strength] of Object.entries(values)) {
+        const key = `taste.${dim}.${String(value).replace(/[.$]/g, '_').slice(0, 40)}`;
+        inc[key] = (inc[key] || 0) + Math.round(w * strength * g * 1000) / 1000;
+      }
+    }
+  }
+  return inc;
+}
+
 /** Stores that keep profiles (env PROFILE_TRACKING_STORES, comma-separated dbNames; default garmin). */
 export const profileStores = () => new Set(String(process.env.PROFILE_TRACKING_STORES ?? 'garmin').split(',').map((s) => s.trim()).filter(Boolean));
 
 /** POST /profile/beacon. Write-only: the API key is public, so nothing is ever read back here. */
-export function mountVisitorProfiles(app, { express, getStoreConfigByApiKey, getMongoClient }) {
+export function mountVisitorProfiles(app, { express, getStoreConfigByApiKey, getMongoClient, tasteSource = () => null }) {
   const indexed = new Set();
   app.post('/profile/beacon', express.text({ type: () => true, limit: '16kb' }), async (req, res) => {
     // A beacon's answer is never read; 204 always, so a bad request costs the page nothing.
@@ -116,7 +168,13 @@ export function mountVisitorProfiles(app, { express, getStoreConfigByApiKey, get
         indexed.add(store.dbName);
         collection.createIndex({ last_seen: -1 }).catch(() => indexed.delete(store.dbName));
       }
-      for (const w of profileWrites(beacon)) {
+      const writes = profileWrites(beacon);
+      const source = tasteSource(store.dbName);
+      if (source) {
+        const inc = tasteIncrements(await tasteSignals(beacon, source).catch(() => []));
+        if (Object.keys(inc).length) { Object.assign(writes[0].update.$inc, inc); writes[0].update.$set.taste_at = new Date(); }
+      }
+      for (const w of writes) {
         await collection.updateOne(w.filter, w.update, { upsert: !!w.upsert, ...(w.arrayFilters ? { arrayFilters: w.arrayFilters } : {}) });
       }
     } catch (err) {
