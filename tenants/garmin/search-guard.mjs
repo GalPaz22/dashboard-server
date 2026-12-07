@@ -3,8 +3,8 @@
 // decided here from the catalog, without a model call; everything else goes to the engine as before.
 import { normalize, sellable } from '../garmin-semantix/engine/core/core.mjs';
 import { looksLikeGarminSku, looksLikeGarminServiceQuery } from './concierge.mjs';
-import { isBroadWatchQuery, bestSellerPicks } from './shopper-order.mjs';
-import { canonicalQuery } from './query-words.mjs';
+import { isBroadWatchQuery, bestSellerPicks, isWomenWatchQuery, isLilyWatch } from './shopper-order.mjs';
+import { canonicalQuery, titleWords } from './query-words.mjs';
 
 const answer = (phase, matches, message = null) => ({
   status: matches.length ? 'matched' : 'empty', matches, total: matches.length, nextCursor: null,
@@ -220,6 +220,8 @@ const NEUROBRAVE_QUERY = /^(neuro ?brave|נוירו ?בר[יא]?י?ב)$/;
 const SQUARE_QUERY = /^((garmin|גארמין|גרמין) )?(שעון|שעונים) (מרובע|ריבועי|מרובעים|ריבועיים)$|^(מרובע|ריבועי)$|^square( watch)?$/;
 const LILY_LIKE_QUERY = /^((lily|לילי) ?2? ?(classic|קלאסיק)|(קלאסיק|classic) (lily|לילי)|vivomove|ויוומוב|ויבומוב)( .*)?$/;
 const HEADPHONES_QUERY = /^(אוזניות|אוזניה|אזניות|headphones?|earbuds|earphones)( (ל)?(שחייה|שחיה|ספורט|ריצה|בלוטוס|אלחוטיות))?$/;
+// "משקל" (bathroom scale) showed Forerunner 965 (its description mentions weight); the store's scale is the INDEX S2 (07.12).
+const SCALE_QUERY = /^((ה)?משקל|משקל (חכם|דיגיטלי|גוף|אמבטיה)|מאזניים|scales?|smart scale|index ?s2)$/;
 const HRM_QUERY = /^(hrm|הרם)[ -]?(pro|פרו|dual|דואל|run|swim|tri|fit)?( ?(plus|פלוס|\+))?$/;
 
 function meant(typed, visible) {
@@ -241,6 +243,10 @@ function meant(typed, visible) {
   if (LILY_LIKE_QUERY.test(typed)) {
     const lily = visible.filter((p) => /^lily.{0,3}2 active/i.test(title(p)));
     if (lily.length) return answer('store-meaning', inStockFirst(lily));
+  }
+  if (SCALE_QUERY.test(typed)) {
+    const scales = visible.filter((p) => /scale/i.test(title(p)) && /index/i.test(title(p)));
+    if (scales.length) return answer('store-meaning', inStockFirst(scales));
   }
   if (HRM_QUERY.test(typed)) {
     const straps = visible.filter(isHeartStrap);
@@ -276,6 +282,18 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
     const result = await search(), have = new Set(result.matches.map((p) => String(p.id)));
     const extra = bestSellerPicks(visible).filter((p) => !have.has(String(p.id)));
     return extra.length ? { ...result, matches: [...result.matches, ...extra], total: result.matches.length + extra.length } : result;
+  }
+  // A women's watch search shows the Lily 2 Active, which the store does not list under its women's category (07.12).
+  if (isWomenWatchQuery(query)) {
+    // Then the store's women's category ("שעונים חכמים לנשים") in the engine's order, then whatever else the engine found.
+    const result = await search(), order = new Map(result.matches.map((p, i) => [String(p.id), i]));
+    const lily = inStockFirst(visible.filter(isLilyWatch));
+    const category = visible.filter((p) => !isLilyWatch(p) && (p.categories || []).some((c) => /נשים/.test(String(c?.name ?? c))))
+      .map((p, i) => ({ p, i, at: order.get(String(p.id)) ?? Infinity })).sort((a, b) => a.at - b.at || (b.p.stockStatus === 'instock') - (a.p.stockStatus === 'instock') || a.i - b.i).map((x) => x.p);
+    const lead = [...lily, ...category], led = new Set(lead.map((p) => String(p.id)));
+    if (!lead.length) return result;
+    const matches = [...lead, ...result.matches.filter((p) => !led.has(String(p.id)))];
+    return { ...result, status: 'matched', message: null, matches, total: matches.length };
   }
   // A product's own title (autocomplete pick, a name pasted from the site) is the engine's title match.
   if (visible.some((p) => normalize(p.title) === typed)) return engine();
@@ -317,4 +335,45 @@ export async function guardGarminSearch({ query, products, profile, engine }) {
   return { ...result, matches, total: matches.length, status: matches.length ? result.status : 'empty',
     message: matches.length ? result.message : 'לא נמצאה באתר רצועה שמתאימה לחיפוש.',
     metadata: { ...result.metadata, bandsOnly: true } };
+}
+
+/* ------------------------------------------------------------------ typing suggestions (07.12.2026) */
+
+// Autocomplete goes through the same store rules as search (Hebrew series spellings, store answers, bands, best sellers,
+// Lily for women). While a word is still being typed the engine matched it loosely: "end" showed Edge and Instinct,
+// "li" a Descent, "ma" Forerunner 265 (its description), "שעון ס" nothing. Products whose title has a word starting
+// with each typed word now lead. A number is a whole model number: "4" is not "41mm", "265" is also "265s".
+// tiers ranks them by the word the last one completes, most common in the catalog first ("ci" → Cirqa before Citron).
+const DECIDED = new Set(['store-meaning', 'part-number', 'band-guide', 'service-query']);
+const startsWord = (typed, word) => (/^\d+$/.test(typed) ? word === typed || (word.startsWith(typed) && /^[a-z]+$/.test(word.slice(typed.length))) : word.startsWith(typed));
+export async function guardGarminSuggest({ query, products, profile, suggest }) {
+  const result = await guardGarminSearch({ query, products, profile, engine: (q = query) => suggest(q) });
+  if (!Array.isArray(products) || DECIDED.has(result.metadata?.phase) || result.metadata?.bandsOnly || isBroadWatchQuery(query) || isWomenWatchQuery(query)) return result;
+  const visible = products.filter((p) => sellable(p, profile)).map((p) => ({ p, t: titleWords(p.title) }));
+  const startsTitle = (words) => {
+    if (!words.length || words.join('').length < 2) return [];
+    const last = words.at(-1), head = words.slice(0, -1);
+    return visible.filter(({ t }) => head.every((w) => t.some((x) => startsWord(w, x))) && t.some((x) => startsWord(last, x)))
+      .map(({ p, t }) => ({ p, completes: t.filter((x) => startsWord(last, x)) }));
+  };
+  // A title pasted from an older page ("forerunner® 965 | 47mm") is read without its last words until titles match.
+  let hits = startsTitle(normalize(query).split(' ').filter(Boolean));
+  for (let words = canonicalQuery(query).split(' ').filter(Boolean); !hits.length && words.length >= 2; words = words.slice(0, -1)) hits = startsTitle(words);
+  if (!hits.length) return result;
+  const freq = new Map();
+  for (const h of hits) for (const w of new Set(h.completes)) freq.set(w, (freq.get(w) || 0) + 1);
+  // The word exactly as typed first ("fenix e" is the fēnix E, not "Edition"), then the most common completion.
+  const typedLast = normalize(query).split(' ').filter(Boolean).at(-1);
+  const words = [...freq.keys()].sort((a, b) => (b === typedLast) - (a === typedLast) || freq.get(b) - freq.get(a) || a.length - b.length), rank = new Map(words.map((w, i) => [w, i]));
+  const order = new Map(result.matches.map((p, i) => [String(p.id), i])), at = (p) => order.get(String(p.id)) ?? Infinity;
+  const tiers = new Map();
+  // A model number is one tier: "7" and "7x" are both the fēnix 7 family.
+  const lead = hits.map((h, i) => ({ p: h.p, i, tier: /^\d+$/.test(typedLast) ? 0 : Math.min(...h.completes.map((w) => rank.get(w))) }))
+    .sort((a, b) => a.tier - b.tier || at(a.p) - at(b.p) || a.i - b.i).slice(0, 60)
+    .map((x) => { tiers.set(String(x.p.id), x.tier); return x.p; });
+  const led = new Set(lead.map((p) => String(p.id)));
+  // One row per title, as the engine's suggestions: the catalog carries some bands under several ids.
+  const titles = new Set(), matches = [...lead, ...result.matches.filter((p) => !led.has(String(p.id)))]
+    .filter((p) => { const t = normalize(p.title); if (titles.has(t)) return false; titles.add(t); return true; });
+  return { ...result, status: 'matched', message: null, matches, total: matches.length, tiers };
 }

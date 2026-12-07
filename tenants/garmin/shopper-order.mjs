@@ -101,8 +101,48 @@ export function byRelevance(matches, { query, isOnSale = () => false } = {}) {
   return keyed.map((x) => x.p);
 }
 
+// 07.12.2026: "נשים" (202 searches in 60 days), "שעון לנשים", "שעון חכם לנשים", "women watch"… opened with Forerunner 265
+// (its description mentions women) or vívoactive; the store wants its women's watch, the Lily 2 Active, first.
+// Only searches made of a women's word and watch words: "שעון ריצה לנשים" or "רצועת דופק לנשים" keep their own order.
+const WOMEN_WORD = /^(נשים|לנשים|הנשים|נשי|נשית|נשיים|אישה|לאישה|אשה|לאשה|women|womens|woman|lady|ladies|female)$/;
+const WATCH_WORD = /^(שעון|שעונים|שעוני|לשעון|חכם|חכמים|ספורט|גרמין|גארמין|garmin|watch|watches|smart|smartwatch|sport|של|ל|for|עדין|ועדין|אלגנטי|אלגנט|מתאים|ומתאים|יפה|יפים)$/;
+export function isWomenWatchQuery(query) {
+  const words = String(query || '').trim().toLowerCase().replace(/['".,!?]/g, ' ').replace(/(^| )ו(?=נשי)/g, '$1').split(/\s+/).filter(Boolean);
+  return words.some((w) => WOMEN_WORD.test(w)) && words.every((w) => WOMEN_WORD.test(w) || WATCH_WORD.test(w));
+}
+export const isLilyWatch = (p) => /^lily.{0,4}2 active/i.test(title(p).trim());
+export function lilyFirst(matches) {
+  const lily = matches.filter(isLilyWatch);
+  if (!lily.length) return matches;
+  return [...lily.filter(inStock), ...lily.filter((p) => !inStock(p)), ...matches.filter((p) => !isLilyWatch(p))];
+}
+
+// A band, charger or cover goes after the products unless the search asks for one (autocomplete keeps title matches first).
+export const accessoryLast = (p, query) => (!ACCESSORY_ASK.test(String(query || '').toLowerCase()) && kindOf(p) !== 'device' && !HEART_STRAP.test(title(p)) ? 1 : 0);
+
 export function orderForShoppers(matches, { query, isOnSale }) {
   let list = byRelevance(matches, { query, isOnSale });
   if (isBroadWatchQuery(query)) list = bestSellersFirst(list);
-  return soldOutAfterSiblings(list);
+  list = soldOutAfterSiblings(list);
+  return isWomenWatchQuery(query) ? lilyFirst(list) : list;
+}
+
+// Typing suggestions show 8 rows: six colours of one Forerunner 265 hid every other model ("265", "forerunner", "fenix").
+// At most `per` rows of one model (and kind) come first; the other colours follow the last product of their kind, so
+// more watches still come before bands and chargers.
+export function fewPerModel(matches, per = 2) {
+  const count = new Map(), out = [], later = [];
+  for (const p of matches) {
+    const g = groupOf(p);
+    if (!g) { out.push(p); continue; }
+    const n = count.get(g) || 0;
+    count.set(g, n + 1);
+    (n < per ? out : later).push(p);
+  }
+  for (const p of later) {
+    let at = -1;
+    out.forEach((q, i) => { if (kindOf(q) === kindOf(p)) at = i; });
+    out.splice(at < 0 ? out.length : at + 1, 0, p);
+  }
+  return out;
 }

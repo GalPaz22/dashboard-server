@@ -5,8 +5,8 @@ import {createDraftRuntime} from './engine/runtime.mjs';
 import {processProduct} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
-import {guardGarminSearch} from '../garmin/search-guard.mjs';
-import {orderForShoppers} from '../garmin/shopper-order.mjs';
+import {guardGarminSearch,guardGarminSuggest} from '../garmin/search-guard.mjs';
+import {orderForShoppers,fewPerModel,accessoryLast} from '../garmin/shopper-order.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -37,9 +37,24 @@ export function adaptRow(row){
 // the ids of the live rows the cards cover.
 // The snapshot's onSale flag goes stale while price/regularPrice are live: a price below the regular price is a sale
 // (what the store's own cards strike through), whatever the flag says.
+// When the sale ends (07.12.2026) the flag stays true while price = regular price, so with both prices known the prices decide.
 export function withSaleFromPrice(card){
- const p=Number(card.price),r=Number(card.regularPrice);
- return Number.isFinite(p)&&Number.isFinite(r)&&p>0&&r>p&&card.onSale!==true?{...card,onSale:true}:card;
+ const p=number(card.price),r=number(card.regularPrice);
+ if(p===null||r===null||p<=0)return card;
+ const sale=r>p;return card.onSale===sale?card:{...card,onSale:sale};
+}
+// The module's rows and runtime are refreshed twice a day; prices change at once (the November sale ended on the morning
+// of 07.12 and suggestions kept showing it). The rows about to be shown are read again from the store's products: price,
+// regular price and stock. One indexed lookup; on failure the cards stay as they are.
+export async function withLivePrices(collection,matches){
+ if(!collection?.find||!matches.length)return matches;
+ const key=p=>String(p.id).split(':').pop(),ids=[...new Set(matches.map(key))],nums=ids.map(Number).filter(Number.isFinite);
+ try{
+  const rows=await collection.find({id:{$in:[...ids,...nums]}},{projection:{_id:0,id:1,price:1,regularPrice:1,regular_price:1,stockStatus:1,stock_status:1},maxTimeMS:500}).toArray();
+  const byId=new Map(rows.map(r=>[String(r.id),r]));
+  return matches.map(p=>{const r=byId.get(key(p));if(!r)return p;const next={...p},price=number(r.price),regular=number(r.regularPrice??r.regular_price),stock=r.stockStatus||r.stock_status;
+   if(price!==null)next.price=price;if(regular!==null)next.regularPrice=regular;if(stock)next.stockStatus=stock;return withSaleFromPrice(next);});
+ }catch(e){console.error('[SEMANTIX '+manifest.slug+'] live prices -',e.message);return matches;}
 }
 // Every product on sale comes before the rest of the same search (each group keeps its own order). Runs on the whole
 // result list before it is paged, so page 2 never holds a sale that page 1 lacks.
@@ -132,13 +147,25 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
   // Service questions, part numbers and watch bands have rules of their own (tenants/garmin/search-guard.mjs).
   const r=await guardGarminSearch({query:request.query,products:rt.products,profile:rt.profile,engine}),matches=r.matches;
   // Buyable sale first, sold-out colours after the in-stock ones, best sellers on broad watch searches (tenants/garmin/shopper-order.mjs).
-  const attached=orderForShoppers(request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach),{query:request.query,isOnSale}),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
+  const merchandised=request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach);
+  const attached=orderForShoppers(await withLivePrices(collection,merchandised),{query:request.query,isOnSale}),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
  search.suggest=async({collection,moduleStore,query,limit})=>{
   const rt=await current(collection,moduleStore);if(typeof rt.suggest!=='function')throw Error('Engine has no suggestions; export the module again');
-  const r=await rt.suggest(query,{limit});return {...r,matches:r.matches.map(rt.attach),revision:rt.revision};
+  // The Garmin store rules decide the list (tenants/garmin/search-guard.mjs), from a wider pool than the rows shown;
+  // prices and stock are read live, then the shopper order, at most two rows per model first.
+  const r=await guardGarminSuggest({query,products:rt.products,profile:rt.profile,suggest:q=>rt.suggest(q,{limit:24})});
+  const live=await withLivePrices(collection,r.matches.slice(0,60).map(rt.attach));
+  let list=orderForShoppers(live,{query,isOnSale});
+  // Titles that start with the typed words keep their lead (tiers); inside each, products before their bands, then in stock first.
+  if(r.tiers?.size){const tier=p=>r.tiers.get(String(p.id))??Infinity,pos=new Map(list.map((p,i)=>[p,i]));
+   list=[...list].sort((a,b)=>tier(a)-tier(b)||(tier(a)<Infinity?accessoryLast(a,query)-accessoryLast(b,query)||(b.stockStatus==='instock')-(a.stockStatus==='instock'):0)||pos.get(a)-pos.get(b));}
+  // A model number typed ("265", "venu 4") wants that model's colours; a series or a word gets more models.
+  if(!/\d/.test(query))list=fewPerModel(list);
+  const {tiers,...rest}=r;
+  return {...rest,matches:list.slice(0,limit),revision:rt.revision};
  };
  return search;
 }
