@@ -45,7 +45,12 @@ export function createDraftRuntime(project,revision,{retrieve:overrideRetrieve,r
  let suggestIndex=index,suggestRetrieve=retrieve,prepareProducts=null;
  let servedList=products,servedIndex=index;
  if(hooks?.has('transformProduct')){let base=search;let ready=null;
-  const prepare=()=>ready??=hooks.transformProducts(products).then(list=>{
+  // Published cards already went through transformProduct in the studio (they carry specifications.shipiSearch).
+  // Only rows the edition lacks (added by a catalog sync) are transformed here: the whole 17k catalog overran the
+  // worker's 8 s deadline on the server, which silently served new products without their brand/type tags (Dec 2026).
+  const transformNew=async()=>{const at=[];products.forEach((p,i)=>{if(!p?.specifications?.shipiSearch)at.push(i);});
+   if(!at.length)return products;const done=await hooks.transformProducts(at.map(i=>products[i])),list=products.slice();at.forEach((i,k)=>{list[i]=done[k];});return list;};
+  const prepare=()=>ready??=transformNew().then(list=>{
    suggestIndex=buildSearchIndex(list,profile.version);
    servedList=list;servedIndex=suggestIndex;
    suggestRetrieve=overrideRetrieve||createIndexRetriever(list,profile,suggestIndex);
