@@ -164,3 +164,23 @@ test('the Garmin concierge may recommend sold-out models and answer about models
   assert.match(other, /המלץ רק על מוצרים שנמצאים במלאי/);
   assert.doesNotMatch(other, /שירות מעל הכל/);
 });
+
+test('ids, stage directions, stray fragments and comma-broken prices leave the reply (Garmin 7–8.12)', async () => {
+  const {dropLeaks} = await import('../../concierge.mjs');
+  const shown = [{product_id: '86353', name: 'Approach® R10', price: 2199}, {product_id: '5672', name: 'fēnix® 7X Pro', price: 3249}, {product_id: '1001', name: 'רצועה QuickFit® 22', price: 199}];
+  assert.equal(dropLeaks('איזה דגם? - Approach® R10 (86353)\n- fēnix® 7X Pro (5672)', shown), 'איזה דגם? - Approach® R10\n- fēnix® 7X Pro');
+  assert.equal(dropLeaks('תרצה שעונים נוספים? מזהה מוצר:', shown), 'תרצה שעונים נוספים?');
+  assert.equal(dropLeaks('הנה מבחר רחב.\n\n(מציג את המוצרים שנמצאו)', shown), 'הנה מבחר רחב.');
+  assert.equal(dropLeaks('איזה סגנון חשוב לך?\n\nikt', shown), 'איזה סגנון חשוב לך?');
+  assert.equal(dropLeaks('רצועת החלפה ב-₪1,99.', shown), 'רצועת החלפה ב-₪199.');
+  // Untouched: real prices, product names, a size in parentheses, an unknown number.
+  for (const keep of ['Forerunner 970 ב-₪3,049.', 'fēnix 8 (47 מ"מ) ב-₪3,899', 'מק"ט (12345) לא נמצא', 'איזה דגם?\nLily', 'Venu 4 ב-₪1,84'])
+    assert.equal(dropLeaks(keep, shown), keep, keep);
+});
+
+test('the Garmin prompt covers series-only band widths, outdoor replacements and kids', async () => {
+  const {garminConciergeInstructions} = await import('./concierge.mjs');
+  const text = garminConciergeInstructions({dbName: 'garmin'});
+  for (const must of ['vívoactive 4S', 'Venu Sq ו-Venu 2 Plus', 'אל תקבע רוחב', 'שעון שטח או אולטרה שאזל', 'vívofit jr.', 'אל תאמר שגארמין לא מייצרת שעונים או צמידים לילדים'])
+    assert.ok(text.includes(must), must);
+});

@@ -2754,6 +2754,22 @@ export function dropIdLists(text, ids = []) {
   return kept || text;
 }
 
+// What else leaks into a Garmin reply (7–8.12): a product's id after its name ("Approach® R10 (86353)"), a trailing
+// "מזהה מוצר:", a stage direction ("(מציג את המוצרים שנמצאו)"), a stray Latin fragment on its own last line ("ikt"),
+// and a price written with a misplaced comma ("₪1,99" for ₪199).
+export function dropLeaks(text, shown = []) {
+  const ids = shown.map((p) => String(p.product_id ?? p.id ?? "")).filter((id) => /^\d{3,}$/.test(id));
+  const prices = new Set(shown.map((p) => Number(p.price)).filter((n) => Number.isFinite(n) && n > 0));
+  let out = String(text);
+  for (const id of ids) out = out.replace(new RegExp(`\\s*\\((?:מזהה(?: מוצר)?\\s*:?\\s*)?${id}\\)`, "g"), "")
+    .replace(new RegExp(`\\s*[-–,]?\\s*מזהה(?: מוצר)?\\s*:?\\s*${id}(?!\\d)`, "g"), "");
+  out = out.replace(/\s*\((?:מציג|מציגה|מוצגים|מוצג|כאן מוצגים|הכרטיסים)[^()\n]{0,60}\)/g, "")
+    .replace(/\s*מזהה(?: מוצר)?\s*:\s*$/u, "")
+    .replace(/\n\s*[a-z]{1,4}\s*$/, "")
+    .replace(/₪(\d),(\d{2})(?![\d,])/g, (all, a, b) => (prices.has(Number(a + b)) ? `₪${a}${b}` : all));
+  return out === text ? text : out.trim();
+}
+
 export function dropPlanning(text) {
   const sentences = String(text).split(/(?<=[.!?:])\s+/);
   const kept = sentences.filter((sentence) => !/(^|[^\p{L}])(ה?לקוח|ה?לקוחה)(?![\p{L}])|אבקש ממנו|אבקש ממנה|אפעיל|`|search_catalog|present_products|get_product|find_alternatives|catalog_facets|בלי רשימות|בלי כוכביות|אין לך יכולת|הכרטיס מוביל לדף|פסקה קצרה,/u.test(sentence));
@@ -2762,7 +2778,8 @@ export function dropPlanning(text) {
 
 async function proofread(reply, ctx, message) {
   const names = [...(ctx.shown?.values() || [])].map((p) => p.name).join("\n");
-  const withoutPlanning = dropForeignLines(dropPlanning(dropIdLists(reply, [...(ctx.shown?.keys() || [])])), names);
+  const shownProducts = [...(ctx.shown?.values() || [])];
+  const withoutPlanning = dropForeignLines(dropPlanning(dropLeaks(dropIdLists(reply, [...(ctx.shown?.keys() || [])]), shownProducts)), names);
   if (withoutPlanning !== reply) {
     const checked = await proofreadText(withoutPlanning, ctx, message);
     return { ...checked, text: checked.text, changed: true };
