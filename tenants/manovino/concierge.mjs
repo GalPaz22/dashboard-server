@@ -84,3 +84,36 @@ export function worthDeciding(query) {
   const text = String(query || '').trim();
   return text.length >= 2 && !/^[\d\s-]+$/.test(text) && !SERVICE.test(text) && asked(text).length > 0;
 }
+
+// A budget the shopper states ("יין אדום עד 50", "מתחת ל-100 ₪", "בין 80 ל-120", "under 60") is a hard cap: every
+// search of the turn is capped at it and no card above it is shown, whatever the model passes (08.12: "יין אדום עד 50"
+// showed ₪85 bottles). Returns the cap in shekels, "none" when the shopper lifts it ("לא משנה המחיר"), or null.
+const NOT_MONEY = /^\s*(?:שנ|בקבוק|אנש|איש|סועד|מ["״']?ל\b|ml\b|%|אחוז|ליטר|מעלות|דק|יום|ימים|שעות|גרם|ס["״']?מ)/iu;
+const NO_BUDGET = /(?:בלי|ללא)\s+(?:הגבלת\s+|מגבלת\s+)?(?:תקציב|מחיר)|לא\s+משנה\s+(?:ה)?(?:מחיר|תקציב)|(?:יותר\s+יקר|יקר\s+יותר|גם\s+יקר|משהו\s+יקר)|no\s+budget|price\s+doesn'?t\s+matter/iu;
+export function budgetCap(text) {
+  const s = String(text || '').normalize('NFKC').replace(/[־‐-―]/g, '-').replace(/(\d),(\d{3})\b/g, '$1$2');
+  if (!s.trim()) return null;
+  const range = s.match(/בין\s*₪?\s*(\d{2,5})\s*(?:₪|ש["״']?ח|שקל(?:ים)?)?\s*(?:ל|עד)\s*-?\s*₪?\s*(\d{2,5})(?!\d)/u);
+  if (range && !NOT_MONEY.test(s.slice(range.index + range[0].length))) return Math.max(Number(range[1]), Number(range[2]));
+  const cap = /(?:^|[^\p{L}])(?:עד|מתחת\s*ל|פחות\s*מ|לא\s*יותר\s*מ|מקסימום|תקציב(?:\s*של)?|up\s*to|under|below|less\s*than|max(?:imum)?)\s*-?\s*(?:כ-?\s*)?₪?\s*(\d{2,5})(?!\d)/giu;
+  let found = null;
+  for (const m of s.matchAll(cap)) {
+    if (NOT_MONEY.test(s.slice(m.index + m[0].length))) continue;
+    const n = Number(m[1]);
+    if (n >= 15) found = n;
+  }
+  if (found) return found;
+  return NO_BUDGET.test(s) ? 'none' : null;
+}
+
+// The cap a turn runs under: what this text says, else what the conversation already holds.
+export function nextBudget(current, text) {
+  const said = budgetCap(text);
+  if (said === 'none') return null;
+  return said ?? (Number(current) > 0 ? Number(current) : null);
+}
+
+// A search or alternatives call capped at the shopper's budget.
+export const withinBudget = (args, budget) => !(Number(budget) > 0) ? args
+  : { ...args, price_max: typeof args?.price_max === 'number' && args.price_max > 0 ? Math.min(args.price_max, budget) : budget,
+      ...(typeof args?.price_min === 'number' && args.price_min > budget ? { price_min: undefined } : {}) };

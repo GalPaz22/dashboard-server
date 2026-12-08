@@ -79,3 +79,23 @@ test('spelling variants name the same bottle: קאמפרי finds קמפרי', ()
   assert.equal(answeredOnScreen('קמפרי', [{ id: '1', name: 'קאמפרי', inStock: true }]), true);
   assert.deepEqual(namedRows('מקאלן', rows), []);
 });
+
+test('budget: a stated price cap is read, units and lifted budgets are not', async () => {
+  const { budgetCap, nextBudget, withinBudget } = await import('./concierge.mjs');
+  assert.equal(budgetCap('יין אדום עד 50'), 50);
+  assert.equal(budgetCap('יין אדום עד 50 ש״ח'), 50);
+  assert.equal(budgetCap('מתחת ל-100 ₪'), 100);
+  assert.equal(budgetCap('בין 80 ל-120'), 120);
+  assert.equal(budgetCap('under 60'), 60);
+  assert.equal(budgetCap('יין עד 1,000 שקל'), 1000);
+  assert.equal(budgetCap('וויסקי עד 12 שנה'), null);
+  assert.equal(budgetCap('עד 6 בקבוקים'), null);
+  assert.equal(budgetCap('מקאלן 12'), null);
+  assert.equal(budgetCap('יין לסטייק'), null);
+  assert.equal(budgetCap('לא משנה המחיר'), 'none');
+  assert.equal(nextBudget(null, 'יין אדום עד 50'), 50);
+  assert.equal(nextBudget(null, 'יין אדום'), null);
+  assert.deepEqual(withinBudget({ query: 'x', price_max: 120 }, 50), { query: 'x', price_max: 50 });
+  assert.deepEqual(withinBudget({ query: 'x', price_max: 30 }, 50), { query: 'x', price_max: 30 });
+  assert.deepEqual(withinBudget({ query: 'x' }, null), { query: 'x' });
+});

@@ -52,7 +52,7 @@ import {buyable, GAME_DEPARTMENTS, IDENTIFY_PROMPT, IDENTIFY_SCHEMA, notCarriedO
 import {namedInReply} from './tenants/steimatzky/concierge-cards.mjs';
 import {storePrice} from './tenants/steimatzky/pricing.mjs';
 import {createSalesRank, GAMES_OFFER, parseSaleQuery, saleBadgeValues, saleListing} from './tenants/steimatzky/sale.mjs';
-import {answeredOnScreen, CLASSIFY_PROMPT as MANOVINO_CLASSIFY_PROMPT, heldRows, isManoVino, manoVinoConciergeInstructions, namedRows, shownIds, worthDeciding} from './tenants/manovino/concierge.mjs';
+import {answeredOnScreen, CLASSIFY_PROMPT as MANOVINO_CLASSIFY_PROMPT, heldRows, isManoVino, manoVinoConciergeInstructions, namedRows, nextBudget, shownIds, withinBudget, worthDeciding} from './tenants/manovino/concierge.mjs';
 
 /* --------------------------------------------------------------------------- *
    Config
@@ -529,6 +529,7 @@ async function garminCompatibleBands(asked, args, ctx) {
 }
 
 export async function searchCatalog(args, ctx) {
+  args = withinBudget(args, ctx.budget);
   const inStock = args.in_stock !== false;
   const limit = Math.min(Math.max(Number(args.limit) || 12, 1), 25);
   const asked = typeof args.query === "string" ? args.query.trim() : "";
@@ -887,6 +888,7 @@ export async function catalogFacets(args, ctx) {
  * embedding when it has one, so "similar" means what the search stack means.
  */
 async function findAlternatives(args, ctx) {
+  args = withinBudget(args, ctx.budget);
   const collection = await getCollection(ctx);
   const limit = Math.min(Math.max(Number(args.limit) || 5, 1), 12);
 
@@ -990,6 +992,17 @@ export async function presentProducts(args, ctx, {partial = false} = {}) {
     if (product.match_reason === GARMIN_SOLD_OUT_NOTE) return { ...product, match_reason: reason && !/אזל/.test(reason) ? `${GARMIN_SOLD_OUT_NOTE} · ${reason}` : reason || GARMIN_SOLD_OUT_NOTE };
     return reason ? { ...product, match_reason: reason } : product;
   }).filter(Boolean);
+  // Mano Vino: a card above the budget the shopper stated is never shown (tenants/manovino/concierge.mjs budgetCap).
+  const overBudget = Number(ctx.budget) > 0 ? products.filter((p) => Number(p.price) > ctx.budget) : [];
+  if (overBudget.length) {
+    products.splice(0, products.length, ...products.filter((p) => !overBudget.includes(p)));
+    if (!products.length) {
+      return {
+        selected: 0, products: [],
+        error: `הלקוח ביקש עד ${ctx.budget} ₪, וכל המוצרים שנבחרו יקרים יותר. חפש שוב ב-search_catalog עם price_max ${ctx.budget} ובחר מתוצאות החיפוש; אם באמת אין כאלה, אמור זאת והצע את הקרוב ביותר.`,
+      };
+    }
+  }
   if (!products.length && ctx.shown?.size) {
     return {
       selected: 0, products: [],
@@ -3038,6 +3051,9 @@ export function mountConcierge(app, deps) {
 
     // No message on a fresh conversation = the auto-opening turn.
     const opening = !message && !compared && conversation.messages.length === 0;
+    // Mano Vino: the budget this turn's own text states is a hard cap for its searches and cards. A later turn is left
+    // to the model: "ומה עם מקאלן 12?" after "עד 50" asks about that bottle at its price.
+    const budget = isManoVino(store) ? nextBudget(null, message || (opening ? conversation.trigger?.query : "")) : null;
     // Garmin: "טרייד אין", "החלפת סוללה", "עדכון שעון" ask for a service. No search is prefetched, so the turn may end
     // in words alone (runAgent: textOnlyAllowed) instead of denying the service and listing unrelated watches.
     const assist = isGarmin(store) && (opening || message)
@@ -3045,7 +3061,7 @@ export function mountConcierge(app, deps) {
         opening ? [] : [...(conversation.shopper_texts || [])].reverse().concat(conversation.trigger?.query || []))
       : null;
     const serviceOpening = !assist && opening && isGarmin(store) && looksLikeGarminServiceQuery(conversation.trigger?.query);
-    const prefetched = opening && !serviceOpening && !assist ? await prefetchOpeningSearch(conversation.trigger, { store, deps }) : null;
+    const prefetched = opening && !serviceOpening && !assist ? await prefetchOpeningSearch(conversation.trigger, { store, deps, budget }) : null;
     const userText = message || (compared ? comparisonRequest(compared) : null) || (opening ? (assist ? assistOpening(conversation.trigger.query, assist) : serviceOpening ? garminServiceOpening(conversation.trigger.query) : openingMessage(conversation.trigger, prefetched)) : null);
     if (!userText) return res.status(400).json({ error: "message_required" });
 
@@ -3065,7 +3081,7 @@ export function mountConcierge(app, deps) {
     conversation.turns += 1;
     if (isGarmin(store) && message) conversation.shopper_texts = [...(conversation.shopper_texts || []), message].slice(-6);
 
-    const ctx = { store, deps, trigger: conversation.trigger, message };
+    const ctx = { store, deps, trigger: conversation.trigger, message, budget };
     if (prefetched) rememberShown(ctx, prefetched);
     if (assist) {
       rememberShown(ctx, assist);
