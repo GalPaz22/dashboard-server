@@ -91,3 +91,32 @@ test('a product whose title carries the words, or a series name with hyphens, is
   assert.deepEqual(ids(await guardGarminSearch({query:'מעמד תיקון',products:[...products,stand],profile,engine})),['stand']);
   assert.deepEqual(ids(await ask('venu-4-45',engine)),['stand']);
 });
+
+test('band searches shoppers typed that went unanswered (09.12.2026)', () => {
+  const vivo = parseBandQuery('רצועה לויוו אקטיב 5');
+  assert.deepEqual([vivo.family, vivo.model, vivo.unknown], ['vivoactive', '5', []]);
+  assert.deepEqual(bandsFor(vivo), [['quickrelease', 20]]);
+  const fenix47 = parseBandQuery('רצועה טיטניום לפניקס 9פרו 47');
+  assert.deepEqual([fenix47.family, fenix47.model, fenix47.size, fenix47.unknown], ['fenix', '9', 47, []]);
+  assert.deepEqual(bandsFor(fenix47), [['quickfit', 22]]);
+  const fenix9 = parseBandQuery('רצועות לשעון ג׳רמיין פינקס 9');
+  assert.deepEqual(fenix9.unknown, []);
+  assert.deepEqual(bandsFor(fenix9), [['quickfit', 22], ['quickfit', 26]]);
+  assert.deepEqual(bandsFor({ family: 'fenix', model: '9', size: 43 }), [['quickfit', 20]]);
+  const links = parseBandQuery('רצועת חוליות');
+  assert.ok(links.material && !links.unknown.length);
+  assert.ok(links.material.title.test('QuickFit® 26 Watch Bands Vented Titanium Bracelet'));
+});
+
+test('"heart rate monitor" and the bare word "חזה" show heart-rate straps (09.12.2026)', async () => {
+  for (const query of ['heart rate monitor', 'חזה']) {
+    const engine=async()=>({status:'matched',matches:[products[0]],total:1,nextCursor:null,metadata:{}});
+    assert.deepEqual(ids(await ask(query,engine)),['hrm'],query);
+  }
+});
+test('vívoactive 5, fēnix 9 Pro 47 and link-bracelet band searches are answered from the band table (09.12.2026)', async () => {
+  assert.deepEqual(ids(await ask('רצועה לויוו אקטיב 5')),['qr20']);
+  assert.deepEqual(ids(await ask('רצועה טיטניום לפניקס 9פרו 47')),['qf22']);
+  assert.deepEqual(ids(await ask('רצועות לשעון ג׳רמיין פינקס 9')).sort(),['qf22','qf26','ti26']);
+  assert.deepEqual(ids(await ask('רצועת חוליות')),['ti26']);
+});

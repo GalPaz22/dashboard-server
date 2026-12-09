@@ -48,9 +48,9 @@ const FAMILIES = {
   quatix: /^(quatix|קוואטיקס|קואטיקס)$/, lily: /^(lily|לילי)$/, approach: /^(approach|אפרוץ)$/, descent: /^(descent|דיסנט)$/,
 };
 const familyOf = (word) => Object.keys(FAMILIES).find((f) => FAMILIES[f].test(word)) || null;
-const GENERIC = /^(garmin|גארמין|גרמין|גרמן|שעון|שעוני|שעונים|לשעון|לשעוני|לשעונים|של|ל|עבור|להחלפה|החלפה|חלופית|חלופיות|חלופי|חלופה|נוספת|watch|for|replacement|spare|original|מקורית|מקורי|סדרת|לסדרת|pro|פרו|sapphire|ספיר|solar|סולר|סולאר|amoled|music|mm|ממ|מ|רוחב|ברוחב|בצבע|צבע)$/;
+const GENERIC = /^(garmin|גארמין|גרמין|גרמן|גרמיין|גארמיין|שעון|שעוני|שעונים|לשעון|לשעוני|לשעונים|של|ל|עבור|להחלפה|החלפה|חלופית|חלופיות|חלופי|חלופה|נוספת|watch|for|replacement|spare|original|ספורט|ספורטיבית|ספורטיבי|מיוזיק|מייזיק|מיוזק|מקורית|מקורי|סדרת|לסדרת|pro|פרו|sapphire|ספיר|solar|סולר|סולאר|amoled|music|mm|ממ|מ|רוחב|ברוחב|בצבע|צבע)$/;
 export const MATERIALS = [
-  { words: /^(titanium|metal|bracelet|טיטניום|טיטאניום|מתכת|מתכתית)$/, title: /titanium|bracelet|טיטניום|מתכת/i },
+  { words: /^(titanium|metal|bracelet|link|links|טיטניום|טיטאניום|מתכת|מתכתית|חוליות|חוליה)$/, title: /titanium|bracelet|טיטניום|מתכת/i },
   { words: /^(leather|עור|מעור)$/, title: /leather|עור/i },
   { words: /^(nylon|fabric|ניילון|בד|אריג)$/, title: /nylon|ultrafit|jacquard|ניילון/i },
   { words: /^(silicone|סיליקון)$/, title: /silicone|סיליקון/i },
@@ -66,7 +66,9 @@ const prepare = (query) => normalize(query).replace(/[|./+_*#]/g, ' ')
   .replace(/quick ?fit/g, 'quickfit').replace(/ultra ?fit/g, 'ultrafit').replace(/quick ?release/g, 'quickrelease')
   // "Vivo 6" is the vívoactive 6: no other vivo watch has that number.
   .replace(/(^| )(ל)?(vivo|ויוו|וויוו) ?6(?= |$)/g, '$1vivoactive 6')
-  .replace(/vivo ?activ(e)?/g, 'vivoactive').replace(/(^| )ויוו אקטיב( |$)/g, '$1vivoactive$2')
+  .replace(/vivo ?activ(e)?/g, 'vivoactive').replace(/(^| )ל?ו?ויוו אקטיב( |$)/g, '$1vivoactive$2')
+  // "9פרו", "7x" glued to the edition word (09.12.2026).
+  .replace(/(\d)(פרו|pro)(?= |$)/g, '$1 $2')
   .replace(/(venu|venus|fenix|forerunner|instinct|vivoactive|enduro|lily|quatix|tactix|quickfit|ultrafit|וניו|פניקס|פיניקס)(?=\d)/g, '$1 ')
   .replace(/(\d)(?=mm|ממ)/g, '$1 ').replace(/\s+/g, ' ').trim();
 
@@ -140,7 +142,9 @@ export function bandsFor({ family, model, size }) {
       if (size === 47 || m === 'e') return [QF(22)];
       if (!m) return size ? null : [QF(22), QF(26)];
       if (['5', '6', '7'].includes(m)) return size ? null : [QF(22)];
-      return m === '8' && !size ? [QF(22), QF(26)] : null;
+      // fēnix 8 and 9 come in 43/47/51 mm; 47 and 51 are decided above, 43 mm takes QuickFit 20 (09.12.2026).
+      if (['8', '9'].includes(m) && (size === 42 || size === 43)) return [QF(20)];
+      return ['8', '9'].includes(m) && !size ? [QF(22), QF(26)] : null;
     case 'enduro': return ['', '2', '3'].includes(m) ? [QF(26)] : null;
     case 'instinct':
       if (m === '2x') return [QF(26)];
@@ -204,7 +208,8 @@ function bandAnswer(wanted, bands) {
 /* ------------------------------------------------------------------ heart-rate straps */
 
 // "רצועת דופק" also matched watches sold "with a silicone strap" and trainer bundles that include a strap.
-const HEART_STRAP_QUERY = /^((רצועה|רצועת|רצועות|חגורה|חגורת)( ניטור| מד)? (דופק|חזה)( |$)|חגורה$)/;
+// English and the bare word "חזה" (chest) asked for the same thing and got watches (09.12.2026).
+const HEART_STRAP_QUERY = /^((רצועה|רצועת|רצועות|חגורה|חגורת)( ניטור| מד)? (דופק|חזה)( |$)|חגורה$|חזה$|heart ?rate (monitor|strap|belt|sensor)s?$|chest (strap|belt)s?$)/;
 export const isHeartStrap = (p) => (p.categories || []).some((c) => /רצועות דופק/.test(c)) || /^(רצועת דופק|hrm)/i.test(String(p.title || '').trim());
 
 /* ------------------------------------------------------------------ what the store says a word means (29.11.2026) */
