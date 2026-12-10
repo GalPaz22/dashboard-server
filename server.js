@@ -49,6 +49,7 @@ import {createSemantixTenants} from './tenants/semantix-registry.mjs';
 import {createV2SearchLogger} from './search-logging.mjs';
 import {createLearnedRewrites} from './learned-rewrites.mjs';
 import {startRestockWatch} from './restock-watch.mjs';
+import {startEnrichMissing} from './enrich-missing.mjs';
 const semantixTenants=createSemantixTenants({getDb:async name=>(await getMongoClient()).db(name),merchandise:merchandiseV2});
 const learnedRewrites=createLearnedRewrites({getDb:async name=>(await getMongoClient()).db(name)});
 
@@ -20487,6 +20488,14 @@ const server = app.listen(PORT, async () => {
     getDb: async name => (await getMongoClient()).db(name),
     productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
       .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products',
+  });
+
+  // Daily fill of rows the syncs left without an embedding (enrich-missing.mjs). Off unless ENRICH_MISSING_STORES lists databases.
+  startEnrichMissing({
+    stores: process.env.ENRICH_MISSING_STORES,
+    getDb: async name => (await getMongoClient()).db(name),
+    gemini: () => genAI,
+    openai,
   });
 
   // 🎯 MEMORY MANAGEMENT: Monitor and log memory usage every 30 minutes
