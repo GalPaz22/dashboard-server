@@ -37,7 +37,7 @@ import { GoogleGenAI } from "@google/genai";
 import crypto from "crypto";
 import {createReplyCleaner} from './concierge-script.mjs';
 import {beauticsConciergeInstructions, beauticsTriggerDecision, isBeautics} from './tenants/beautics/concierge.mjs';
-import {garminConciergeInstructions, garminServiceOpening, isGarmin, looksLikeGarminServiceQuery, looksLikeGarminSimpleQuery, looksLikeGarminSku, garminWatchBandQuery, GARMIN_WATCH_BAND_QUERY} from './tenants/garmin/concierge.mjs';
+import {garminConciergeInstructions, garminServiceOpening, isGarmin, looksLikeGarminServiceQuery, looksLikeGarminSimpleQuery, looksLikeGarminSku, garminWatchBandQuery, GARMIN_WATCH_BAND_QUERY, GARMIN_OUTDOOR_WATCH, GARMIN_OUTDOOR_FAMILIES, pickGarminOutdoorWatches} from './tenants/garmin/concierge.mjs';
 import {PROOFREAD_PROMPT, proofreadReply} from './concierge-proofread.mjs';
 import {compareSpecs, specLines} from './concierge-compare.mjs';
 import {correctDescription} from './tenants/garmin/spec-corrections.mjs';
@@ -901,6 +901,15 @@ async function findAlternatives(args, ctx) {
         { projection: { embedding: 1, name: 1, category: 1, price: 1, id: 1 } }
       );
     }
+  }
+
+  // Garmin: a sold-out outdoor or ultra watch (Enduro 4, 10.12) is replaced by outdoor watches, not by the nearest vector.
+  const sourceName = source?.name || args.name || "";
+  if (isGarmin(ctx.store) && GARMIN_OUTDOOR_WATCH.test(sourceName) && !/רצוע|band|strap/i.test(sourceName)) {
+    const lists = await Promise.all(GARMIN_OUTDOOR_FAMILIES.map((family) =>
+      searchCatalog({ query: family, in_stock: true, limit: 12, price_max: args.price_max, plain: true }, ctx).then((r) => r.products).catch(() => [])));
+    const products = pickGarminOutdoorWatches(lists, { sourceId: source?.id ?? null, sourcePrice: Number(source?.price) || 0, limit });
+    if (products.length) return { based_on: sourceName, method: "outdoor_watches", products };
   }
 
   if (source?.embedding) {
@@ -2772,7 +2781,7 @@ export function dropLeaks(text, shown = []) {
 
 export function dropPlanning(text) {
   const sentences = String(text).split(/(?<=[.!?:])\s+/);
-  const kept = sentences.filter((sentence) => !/(^|[^\p{L}])(ה?לקוח|ה?לקוחה)(?![\p{L}])|אבקש ממנו|אבקש ממנה|אפעיל|`|search_catalog|present_products|get_product|find_alternatives|catalog_facets|בלי רשימות|בלי כוכביות|אין לך יכולת|הכרטיס מוביל לדף|פסקה קצרה,/u.test(sentence));
+  const kept = sentences.filter((sentence) => !/(^|[^\p{L}])(ו?[הל]?לקוח|ו?[הל]?לקוחה)(?![\p{L}])|אבקש ממנו|אבקש ממנה|אפעיל|`|search_catalog|present_products|get_product|find_alternatives|catalog_facets|בלי רשימות|בלי כוכביות|אין לך יכולת|הכרטיס מוביל לדף|פסקה קצרה,/u.test(sentence));
   return kept.length && kept.length < sentences.length ? kept.join(" ") : text;
 }
 

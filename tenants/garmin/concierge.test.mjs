@@ -184,3 +184,23 @@ test('the Garmin prompt covers series-only band widths, outdoor replacements and
   for (const must of ['vívoactive 4S', 'Venu Sq ו-Venu 2 Plus', 'אל תקבע רוחב', 'שעון שטח או אולטרה שאזל', 'vívofit jr.', 'אל תאמר שגארמין לא מייצרת שעונים או צמידים לילדים'])
     assert.ok(text.includes(must), must);
 });
+
+// 10.12 conversations
+test('a sold-out outdoor watch gets outdoor watches in stock, nearest price first, no bands or Venu', async () => {
+  const {pickGarminOutdoorWatches, looksLikeGarminServiceQuery} = await import('./concierge.mjs');
+  const fenix = [
+    {product_id: 'f9', name: 'fēnix® 9 | 47mm', price: 4399, in_stock: true},
+    {product_id: 'f8', name: 'שעון ספורט fēnix® 8 – 47mm AMOLED', price: 3899, in_stock: true},
+    {product_id: 'b', name: 'רצועה QuickFit® 22 fēnix', price: 199, in_stock: true},
+  ];
+  const instinct = [
+    {product_id: 'i0', name: 'Instinct® 3 – 45 mm, Solar Black', price: 0, in_stock: true},
+    {product_id: 'i3', name: 'Instinct® 3 Solar | 50mm Black', price: 1699, in_stock: true},
+  ];
+  const enduro = [{product_id: 'e4', name: 'Enduro™ 4', price: 3949, in_stock: false}, {product_id: 'v', name: 'Venu® 4 (45mm)', price: 2250, in_stock: true}];
+  const picked = pickGarminOutdoorWatches([fenix, instinct, enduro], {sourceId: 'e4', sourcePrice: 3949, limit: 8});
+  assert.deepEqual(picked.map(p => p.product_id), ['f8', 'i3', 'f9']);
+  assert.ok(looksLikeGarminServiceQuery('כרטיס חבר'));
+  assert.ok(looksLikeGarminServiceQuery('מועדון לקוחות'));
+  assert.ok(!looksLikeGarminServiceQuery('Enduro'));
+});

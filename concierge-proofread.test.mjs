@@ -40,6 +40,9 @@ test('a timeout or an error keeps the reply as it was', async () => {
 test('planning about "the customer" and tool talk never reach the shopper', () => {
   assert.equal(dropPlanning('הלקוח ביקש השוואה. אפעיל את `search_catalog` כדי למצוא. איזה שעונים תרצה להשוות?'), 'איזה שעונים תרצה להשוות?');
   assert.equal(dropPlanning('הנה שלושה שעונים מצוינים.'), 'הנה שלושה שעונים מצוינים.');
+  // 10.12 Garmin: a note about the cards reached the shopper.
+  assert.equal(dropPlanning('הנה כמה מהדגמים המובילים. איזה גודל תעדיף? קוצרו המוצרים שיוצגו ללקוח.'), 'הנה כמה מהדגמים המובילים. איזה גודל תעדיף?');
+  assert.equal(dropPlanning('פנו לשירות הלקוחות. נשמח לעזור.'), 'פנו לשירות הלקוחות. נשמח לעזור.');
 });
 
 test('a line in another alphabet that the proofreader cannot translate goes; a product name in one stays', async () => {

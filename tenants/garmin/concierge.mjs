@@ -23,7 +23,7 @@ export function looksLikeGarminSku(query) {
 // "הנחה" is left out on purpose: "שעון בהנחה" is a product search.
 // 11.11: one shopper searched a Hebrew manual for the fēnix 9 Pro five times ("חוברת הדרכה בעברית...", "הוראות הפעלה")
 // and was offered watches each time; "מעקב שירות" got a pickup-service product.
-const SERVICE_QUERY = /חוברת הדרכה|הוראות (הפעלה|שימוש)|מדריך (למשתמש|שימוש|הפעלה)|user manual|מעקב (שירות|תיקון|הזמנה|משלוח)|טרייד|trade[\s-]?in|החלפת (סוללה|סוללות|בטריה|בטרייה)|עדכון (שעון|תוכנה|גרסה)|תיקון|תקלה|מעבדה|אחריות|שובר|buy\s?me|משלוח|החזרה|החזרת|שירות לקוחות|neuro\s?brave|nuro\s?brave|חבילה טיפולית|תוכנית טיפולים/i;
+const SERVICE_QUERY = /חוברת הדרכה|הוראות (הפעלה|שימוש)|מדריך (למשתמש|שימוש|הפעלה)|user manual|מעקב (שירות|תיקון|הזמנה|משלוח)|טרייד|trade[\s-]?in|החלפת (סוללה|סוללות|בטריה|בטרייה)|עדכון (שעון|תוכנה|גרסה)|תיקון|תקלה|מעבדה|אחריות|שובר|buy\s?me|משלוח|החזרה|החזרת|שירות לקוחות|כרטיס (חבר|מועדון)|חבר מועדון|מועדון (לקוחות|חברים|גארמין|גרמין)|קוד קופון|קופון|neuro\s?brave|nuro\s?brave|חבילה טיפולית|תוכנית טיפולים/i;
 // A plain family / model search ("פוראנר", "פיניקס 8", "fenix 8 47mm", "גארמין venu"): the shopper knows what they want and
 // the grid answers it, so the concierge never opens on it, even when the Hebrew spelling does not literally match the
 // English product title. Every word must be a series name (English or a common Hebrew spelling), a model number / size,
@@ -42,6 +42,28 @@ export function looksLikeGarminSimpleQuery(query) {
   return series;
 }
 export const looksLikeGarminServiceQuery = query => SERVICE_QUERY.test(String(query || ''));
+
+// 10.12: Enduro 4 (sold out, no embedding) got Venu 4 as its alternative twice, although the instructions forbid it: the
+// tools handed the model nothing else. A sold-out outdoor or ultra watch is answered with outdoor watches in stock.
+export const GARMIN_OUTDOOR_WATCH = /(^|[^\p{L}])(enduro|f[eē]nix|fenix|instinct|tactix|quatix)(?![\p{L}])/iu;
+export const GARMIN_OUTDOOR_FAMILIES = ['fēnix', 'Instinct Solar', 'Enduro'];
+const NOT_A_WATCH = /רצוע|band|strap|מגן|כבל|מטען|charg|battery|סוללה|bundle|neuro|תוכנית|עריסה|cradle|mount|תושבת/i;
+/** In-stock outdoor watches, one family after another, nearest in price to the sold-out one first. */
+export function pickGarminOutdoorWatches(lists, { sourceId = null, sourcePrice = 0, limit = 8 } = {}) {
+  const near = (p) => Math.abs((Number(p.price) || 0) - sourcePrice);
+  const families = lists.map((list) => (list || [])
+    .filter((p) => p?.product_id && p.in_stock !== false && String(p.product_id) !== String(sourceId)
+      && (Number(p.price) || 0) >= 900 && !NOT_A_WATCH.test(p.name || '') && GARMIN_OUTDOOR_WATCH.test(p.name || ''))
+    .sort((a, b) => (sourcePrice ? near(a) - near(b) : 0)));
+  const out = [], seen = new Set();
+  for (let i = 0; out.length < limit && families.some((f) => f[i]); i++) {
+    for (const f of families) {
+      const p = f[i];
+      if (p && !seen.has(p.product_id) && out.length < limit) { seen.add(p.product_id); out.push(p); }
+    }
+  }
+  return out;
+}
 
 export function garminServiceOpening(query) {
   return `[הודעת פתיחה אוטומטית — הלקוח עדיין לא כתב כלום]
@@ -124,7 +146,8 @@ export function garminConciergeInstructions(store) {
 Forerunner, Venu ו-vívoactive משתמשים ברצועות Quick Release Bands; QuickFit מתאימות ל-fēnix, Enduro, quatix, tactix ו-Descent ולא ל-Forerunner.
 22 מ"מ: Forerunner 255, 265, 955, 965, Venu 3, Venu 4 בגודל 45 ו-vívoactive 4. ‏18 מ"מ: Forerunner 255S, 265S, Venu 2S, Venu 3S, Venu 4 בגודל 41 ו-vívoactive 4S. ‏20 מ"מ: Forerunner 55, 165, vívoactive 3/5/6, Venu Sq ו-Venu 2 Plus.
 כשהלקוח כתב רק סדרה ("רצועה VENU", "רצועה ל-vívoactive") בלי דגם, אל תקבע רוחב לפי "S" או "רגיל": ברוב הסדרות הרוחב משתנה מדור לדור (8.12: "לדגמים הרגילים של Venu 20 מ"מ", כש-Venu 3 ו-Venu 4 45 מ"מ הם 22). הצג את הרצועות ושאל איזה דגם וגודל. אל תשייך דגם לרוחב רק כי רצועה ברוחב הזה במלאי: Venu 3 ו-Venu 4 45 מ"מ הם תמיד 22 מ"מ, גם כשאין רצועת 22 במלאי, ואז אמור שרצועת 22 מ"מ אינה במלאי כרגע. fēnix: ‏42–43 מ"מ QuickFit 20, ‏47 מ"מ QuickFit 22, ‏51 מ"מ QuickFit 26. כשתיאור הרצועה מפרט תאימות, התיאור קובע.
-QuickFit קיימות ברוחב 20, 22 ו-26 מ"מ. כשרוחב מסוים לא נמצא במלאי, אמור שאין אותו כרגע באתר; אל תאמר שהוא לא קיים או ש-QuickFit מגיעות רק ברוחבים אחרים.
+QuickFit קיימות ברוחב 20, 22 ו-26 מ"מ. כשרוחב מסוים לא נמצא במלאי, אמור שאין אותו כרגע באתר; אל תאמר שהוא לא קיים או ש-QuickFit מגיעות רק ברוחבים אחרים (10.12: "QuickFit® 20" נענה "הן מגיעות ברוחבים של 22 ו-26 מ"מ"). רצועה ברוחב אחר לא תתאים לשעון שלו, אז אל תציע אותה כחלופה; שאל לאיזה שעון היא נועדה.
+כשהלקוח מחפש רצועה מחומר או בצבע מסוים (עור, חום, מתכת) והיא אזלה, הצג את כרטיס הרצועה שאזלה וכתוב את שמה, ואל תציג במקומה רצועת סיליקון כאילו היא התשובה.
 
 ### חבילה טיפולית
 "חבילה טיפולית", "תוכנית טיפולים" או חיפוש של NeuroBrave בכל איות ("Nuro brave") הן תוכניות של NeuroBrave, וחלקן כוללות שעון. הן אינן בכלים שלך: אל תאמר שאין כאלה; אמור שעל התוכניות האלה כדאי לפנות לשירות הלקוחות של גארמין ישראל, והצע את השעון עצמו אם ביקשו דגם.
@@ -140,6 +163,9 @@ Cirqa™ הוא צמיד הבריאות החדש של Garmin, ללא מסך ול
 
 ### מק"ט
 כשהלקוח כותב מק"ט (כמו 010-02935-50H או 0100293550H), חפש אותו כמו שהוא: החיפוש מוצא מוצר לפי מק"ט גם בלי מקפים. הצג את המוצר שנמצא בשמו.
+
+### שם דגם שלא נמכר באתר
+כשהלקוח מחפש מהדורה, ציפוי או דגם שאינו בכלים (Cerakote, Chronos, Venu Sq 2), אמור במפורש איזה דגם של Garmin זה מתוך הידע הכללי שלך, כשאתה בטוח (Cerakote הוא ציפוי של tactix 8 – Cerakote Edition), שהוא לא נמכר כרגע באתר, והצע את הקרוב אליו מאותה סדרה. כשאינך יודע למה הכוונה ("G5"), אל תנחש שני מוצרים שונים: שאל למה הכוונה, ואפשר להציע סדרות אפשריות כשאלה.
 
 ### ילדים
 לילדים יש בקטלוג צמידי פעילות vívofit jr. (חפש "vivofit jr" גם עם in_stock: false). אל תאמר שגארמין לא מייצרת שעונים או צמידים לילדים (8.12). אם הם אזלו, אמור זאת והצע שעון קטן וקל כמו Forerunner 55 או vívoactive 5.
