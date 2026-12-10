@@ -887,6 +887,26 @@ export async function catalogFacets(args, ctx) {
  * find the nearest things they can actually buy. Uses the product's own stored
  * embedding when it has one, so "similar" means what the search stack means.
  */
+/** Products both lists hold first, then one from each list in turn; by product_id, at most limit. */
+export function mergeAlternatives(words, meaning, limit) {
+  const inMeaning = new Set(meaning.map((p) => String(p.product_id)));
+  const both = words.filter((p) => inMeaning.has(String(p.product_id)));
+  const out = [], seen = new Set();
+  const add = (p) => { const id = String(p?.product_id ?? ""); if (id && !seen.has(id) && out.length < limit) { seen.add(id); out.push(p); } };
+  both.forEach(add);
+  for (let i = 0; out.length < limit && (i < words.length || i < meaning.length); i++) { add(words[i]); add(meaning[i]); }
+  return out;
+}
+
+/** What a product without a stored embedding is embedded as: its name, then its enriched or plain description. */
+export function productEmbeddingText(product) {
+  const about = String(product?.description1 || product?.description || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&[#a-z0-9]+;/gi, " ").replace(/\s+/g, " ").trim();
+  // A name with a barcode line is too little to embed: it matched a guava beer to wines (Mano Vino, 10.12).
+  if (about.length < 120) return "";
+  return [String(product?.name || "").trim(), about.slice(0, 1500)].filter(Boolean).join("\n");
+}
+
 async function findAlternatives(args, ctx) {
   args = withinBudget(args, ctx.budget);
   const collection = await getCollection(ctx);
@@ -898,8 +918,20 @@ async function findAlternatives(args, ctx) {
     if (found.found) {
       source = await collection.findOne(
         { $or: [{ id: found.product.product_id }, { id: Number(found.product.product_id) }, { ItemID: found.product.product_id }] },
-        { projection: { embedding: 1, name: 1, category: 1, price: 1, id: 1 } }
+        { projection: { embedding: 1, name: 1, category: 1, price: 1, id: 1, description: 1, description1: 1 } }
       );
+    }
+  }
+  // Products the daily syncs add, and every product that was sold out when the store was processed, carry
+  // embedding: null (10.12: 139 of Garmin's 471 visible rows, 1,664 at Carmella, 527 at Beautics). The text
+  // fallback below then matched words, not meaning: Enduro 4 got Venu 4. Embed the product's own text instead.
+  const storedEmbedding = Boolean(source?.embedding?.length);
+  if (source && !storedEmbedding && ctx.deps?.getQueryEmbedding) {
+    try {
+      const text = productEmbeddingText(source);
+      if (text) source.embedding = await ctx.deps.getQueryEmbedding(text);
+    } catch (err) {
+      console.warn("[CONCIERGE] alternatives embedding failed:", err.message);
     }
   }
 
@@ -934,7 +966,12 @@ async function findAlternatives(args, ctx) {
         .filter((d) => offeredToShoppers(d) && String(d.id) !== String(source.id))
         .slice(0, limit)
         .map((p) => forModel(shapeProduct(p)));
-      return { based_on: source.name || null, method: "similar_products", products };
+      if (storedEmbedding) return { based_on: source.name || null, method: "similar_products", products };
+      // Embedded from its own text, which can be thin (a beer with only a barcode got wines, 10.12): what the name's
+      // words also find comes first, then words and meaning take turns.
+      const words = (await searchCatalog({ query: source.name || "", in_stock: true, limit, price_max: args.price_max, plain: true }, ctx)).products
+        .filter((p) => String(p.product_id) !== String(source.id));
+      return { based_on: source.name || null, method: "similar_products_and_words", products: mergeAlternatives(words, products, limit) };
     } catch (err) {
       console.warn("[CONCIERGE] alternatives vector search failed:", err.message);
     }

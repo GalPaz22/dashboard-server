@@ -50,3 +50,14 @@ test('a line in another alphabet that the proofreader cannot translate goes; a p
   assert.equal(dropForeignLines('הנה הדגמים המתאימים. Позиции для отображения:'), 'הנה הדגמים המתאימים.');
   assert.equal(dropForeignLines('הספר Мир Дедушки במלאי.', 'Мир Дедушки'), 'הספר Мир Дедушки במלאי.');
 });
+
+test('alternatives for a product with no stored embedding: shared hits first, then words and meaning in turn', async () => {
+  const {mergeAlternatives, productEmbeddingText} = await import('./concierge.mjs');
+  const w = ['a', 'b', 'c'].map(product_id => ({product_id}));
+  const m = ['x', 'b', 'y'].map(product_id => ({product_id}));
+  assert.deepEqual(mergeAlternatives(w, m, 5).map(p => p.product_id), ['b', 'a', 'x', 'c', 'y']);
+  assert.deepEqual(mergeAlternatives([], m, 2).map(p => p.product_id), ['x', 'b']);
+  const long = 'שעון שטח עם סוללה ארוכה במיוחד '.repeat(5).trim();
+  assert.equal(productEmbeddingText({name: 'Enduro 4', description: `<style>.a{}</style><p>${long}</p>`}), `Enduro 4\n${long}`);
+  assert.equal(productEmbeddingText({name: 'ברודוג גויאבה', description: 'יצרן / יקב: ללא יצרן\nברקוד: 5056025456587'}), '');
+});
