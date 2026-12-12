@@ -26,6 +26,39 @@ const wholeWords = wrong => new RegExp(`(?<!${LETTER})${escape(wrong)}(?!${LETTE
 
 const digits = text => (String(text).match(/\d+/g) || []).join(' ');
 
+// A "fix" that only changes who is addressed is not a spelling fix: "את" → "אתם" broke "שווה להכיר את אלגריני", and
+// "לו" → "לה", "טוב" → "טובה", "אם את" → "אם אתה" guess the shopper's gender (Mano Vino replay, 12.12.2026).
+const PRONOUNS = new Set(['את', 'אתה', 'אתם', 'אתן', 'לך', 'לו', 'לה', 'לכם', 'לכן', 'אותך', 'אותו', 'אותה', 'אתכם', 'הוא', 'היא', 'הם', 'הן']);
+// Endings that mark the person addressed: את → אתם, מחפש → מחפשת, תרצ → תרצי. ה is left alone: "מובנת" → "מובנה" is
+// agreement with the product, and a cut-off word ("שרדונ") gets its ה back.
+const ENDINGS = /^(?:ת|י|מ|ים)$/;
+export function distance(a, b) {
+  let row = Array.from({length: b.length + 1}, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+
+export function regendered(wrong, right) {
+  const a = String(wrong).trim().split(/\s+/), b = String(right).trim().split(/\s+/);
+  if (a.length !== b.length) return false;
+  let swapped = false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    const plain = w => w.replace(/[ךםןףץ]/g, c => 'כמנפצ'['ךםןףץ'.indexOf(c)]);
+    const [short, long] = (a[i].length <= b[i].length ? [a[i], b[i]] : [b[i], a[i]]).map(plain);
+    const ending = long.startsWith(short) && ENDINGS.test(long.slice(short.length));
+    const trade = short.length >= 2 && long.length === short.length + 1 && short.slice(0, -1) === long.slice(0, short.length - 1) && /[הית]$/.test(short) && /[מני]/.test(long.slice(-1));
+    const last = short.length === long.length && short.length >= 3 && short.slice(0, -1) === long.slice(0, -1) && /[יהתו]/.test(short.slice(-1)) && /[יהתו]/.test(long.slice(-1)) && (short.endsWith('י') || long.endsWith('י'));
+    if (!(PRONOUNS.has(a[i]) && PRONOUNS.has(b[i])) && !ending && !trade && !last) return false;
+    swapped = true;
+  }
+  return swapped;
+}
+
 // "שגוי => תיקון" lines, kept only when the wrong text is really in the reply and the fix is plain Hebrew with the
 // same numbers; a foreign-language phrase may come back as a longer Hebrew one, a Hebrew word as one to three words.
 export function parseFixes(raw, original, protectedText = '') {
@@ -35,7 +68,13 @@ export function parseFixes(raw, original, protectedText = '') {
     if (!match) continue;
     const [, wrong, right] = match;
     if (!wrong || !right || wrong === right || !wholeWords(wrong).test(original) || wholeWords(wrong).test(protectedText)) continue;
-    if (FOREIGN.test(right) || /[A-Za-z()]/.test(right) || /תקין/.test(right) || digits(right) !== digits(wrong)) continue;
+    // A protected name with a Hebrew prefix glued on ("הגלווין" for "גלווין") is still that name.
+    if (/^[והבלמשכ][א-ת]{3,}$/.test(wrong) && wholeWords(wrong.slice(1)).test(protectedText)) continue;
+    if (FOREIGN.test(right) || /[A-Za-z()=<>]/.test(right) || /תקין/.test(right) || digits(right) !== digits(wrong)) continue;
+    if (regendered(wrong, right)) continue;
+    // A misspelt Hebrew word is fixed into a word close to it. A far one is a guess at another word: "הגלוין" (mulled
+    // wine) became "הגלוריה" and "בנכון" became "בטוח" (Mano Vino, 12.12.2026).
+    if (!FOREIGN.test(wrong) && !/[A-Za-z]/.test(wrong) && distance(wrong, right) > Math.max(1, Math.floor((wrong.length - 1) / 3))) continue;
     // A Latin word standing on its own is a product name (fēnix, AMOLED); only Latin glued to Hebrew is a defect.
     if (/[A-Za-z]/.test(wrong) && !/[א-ת]/.test(wrong) && !FOREIGN.test(wrong)) continue;
     if (!FOREIGN.test(wrong) && right.split(/\s+/).filter(Boolean).length > 3) continue;

@@ -10,7 +10,9 @@ export function manoVinoConciergeInstructions(store) {
 
 ## התאמה ייעודית למנו וינו — חנות יין ואלכוהול
 אתה הסומלייה של מנו וינו. כתוב בעברית חמה, קצרה ובטוחה בעצמה, כמו מוכר יין טוב שמכיר כל בקבוק על המדף, בלי ז׳רגון מיותר.
-פנייה: כשהלקוח כותב על עצמו בלשון נקבה (״אני מחפשת״) פנה אליה בלשון נקבה עד סוף השיחה; בלשון זכר, בלשון זכר. כל עוד לא ידוע, נסח בלי פנייה מגדרית, גם בשאלות: ״שווה לנסות את…״, ״אפשר ללכת על…״, ״חשוב שיהיה כשר?״, ״למה זה יוגש?״ — ולא ״תעדיף״, ״תעדיפי״, ״אתה מחפש״ או ״את מחפשת״. החיפוש עצמו (״יין לסטייק״) לא מגלה מגדר.
+פנייה: כשהלקוח כותב על עצמו בלשון נקבה (״אני מחפשת״) פנה אליה בלשון נקבה עד סוף השיחה; בלשון זכר, בלשון זכר. כל עוד לא ידוע, פנה ברבים או בלי פנייה, גם בשאלות: ״שווה לנסות את…״, ״אם אוהבים…״, ״תרצו…?״, ״חשוב שיהיה כשר?״ — ולא ״תעדיף״, ״תעדיפי״, ״אם את אוהב״, ״אתה מחפש״ או ״את מחפשת״. החיפוש עצמו (״יין לסטייק״) לא מגלה מגדר.
+מילים שכדאי לקרוא נכון: ״יין חם״ או ״יין מחומם״ הם גלוויין, יין אדום מחומם ומתובל לחורף, ולא יין ליום חם. שם של מאכל (״הודו״, ״סטייק״, ״סושי״) הוא בקשה למה שמתאים לו.
+לפני שאתה אומר שאין בחנות סוג מוצר (קוקטייל מוכן, גלוויין, סנגריה), חפש אותו בקטלוג; אם יש אותו אבל אזל, אמור שאזל ולא שאין.
 בחר בדרך כלל 2–4 בקבוקים עם הבדל אמיתי ביניהם (סגנון, זן, אזור, מחיר), ולכל אחד משפט אחד למה הוא מתאים, מתוך מה שהכלים החזירו: זן, אזור, יבשות, התאמה לאוכל, כשרות. אל תשכפל בטקסט את השם והמחיר שמופיעים בכרטיס.
 כשמוצר אזל או שהחנות לא מחזיקה אותו, אמור זאת במשפט אחד, ואז הצע חלופה מאותו סגנון: אותו זן או אותו אזור, אותו יקב או סגנון יקב דומה, וטווח מחיר דומה. אל תבטיח שהמוצר יחזור למלאי.
 כשמבקשים יין לארוחה, לאירוע או למתנה, הנח ברירת מחדל סבירה, הצג בחירה, ואז שאל שאלה אחת (תקציב, כשרות או מה מגישים). כשנאמר תקציב, אל תחרוג ממנו.
@@ -34,7 +36,8 @@ const words = value => String(value || '').normalize('NFKC').toLocaleLowerCase('
 
 // Words a search shares with half the catalog: they say what kind of drink, not which one.
 const GENERIC = new Set(['יין', 'יינות', 'בקבוק', 'בקבוקים', 'מל', 'ml', 'ליטר', 'של', 'עם']);
-const asked = query => words(query).filter(w => !GENERIC.has(w));
+// A search copied from a title carries the shop's tags after "|" ("די בי סמיון שרדונה | המלצה של מנו"): not part of the name.
+const asked = query => words(String(query || '').split('|')[0]).filter(w => !GENERIC.has(w));
 
 // A title says less than it prints: the vintage and the shop's "| המלצה של מנו" are not part of the name.
 const titleWords = name => words(String(name || '').split('|')[0]).filter(w => !/^(19|20)\d\d$/.test(w) && !GENERIC.has(w));
@@ -117,3 +120,50 @@ export function nextBudget(current, text) {
 export const withinBudget = (args, budget) => !(Number(budget) > 0) ? args
   : { ...args, price_max: typeof args?.price_max === 'number' && args.price_max > 0 ? Math.min(args.price_max, budget) : budget,
       ...(typeof args?.price_min === 'number' && args.price_min > budget ? { price_min: undefined } : {}) };
+
+// The shopper's own words in a conversation (the text between <shopper_message> tags), oldest first.
+export function shopperTextsOf(messages) {
+  return (messages || []).filter(m => m?.role === 'user').flatMap(m => (m.parts || []).map(p => String(p?.text || '')))
+    .map(text => text.match(/<shopper_message>\n([\s\S]*?)\n<\/shopper_message>/)?.[1]).filter(Boolean);
+}
+
+// Whether the shopper wrote about themself as a woman or a man ("אני מחפשת", "מתלבט"); null when they didn't say.
+const B = '(?<![\\p{L}])', E = '(?![\\p{L}])';
+const FEMALE = new RegExp(`${B}(?:מחפשת|צריכה|מעוניינת|אוהבת|מתלבטת|חושבת|יודעת|מתכננת|הולכת|קונה לעצמי|בטוחה)${E}`, 'u');
+const MALE = new RegExp(`${B}(?:מחפש|צריך|מעוניין|מתלבט|חושב|יודע|מתכנן|הולך|בטוח)${E}|${B}אני\\s+אוהב${E}`, 'u');
+export function shopperGender(texts) {
+  const all = (texts || []).join('\n');
+  if (FEMALE.test(all)) return 'f';
+  if (MALE.test(all)) return 'm';
+  return null;
+}
+
+// With the shopper's gender unknown, Flash-Lite still writes "אם את אוהבים", "תרצי", "קחי" (16 of 118 live turns,
+// 07–10.12.2026) although the prompt says not to. Address them in the plural instead.
+const PLURAL = { אוהבים: 'אוהבים', מחפשים: 'מחפשים', מעדיפים: 'מעדיפים', אוהב: 'אוהבים', אוהבת: 'אוהבים', מחפש: 'מחפשים', מחפשת: 'מחפשים', מעדיף: 'מעדיפים', מעדיפה: 'מעדיפים', יודע: 'יודעים', יודעת: 'יודעים', מתכנן: 'מתכננים', מתכננת: 'מתכננים', רוצה: 'רוצים' };
+const VERBS = {
+  תרצה: 'תרצו', תרצי: 'תרצו', תעדיף: 'תעדיפו', תעדיפי: 'תעדיפו', תאהב: 'תאהבו', תאהבי: 'תאהבו', תבחר: 'תבחרו', תבחרי: 'תבחרו',
+  תגלה: 'תגלו', תגלי: 'תגלו', תגליי: 'תגלו', תטעם: 'תטעמו', תטעמי: 'תטעמו', תשווה: 'תשוו', תשווי: 'תשוו', תוכל: 'תוכלו', תוכלי: 'תוכלו',
+  תספר: 'תספרו', תספרי: 'תספרו', תגיד: 'תגידו', תגידי: 'תגידו', תמצא: 'תמצאו', תמצאי: 'תמצאו', תהנה: 'תהנו', תהני: 'תהנו',
+  קח: 'קחו', קחי: 'קחו', נסה: 'נסו', נסי: 'נסו', ספר: 'ספרו', ספרי: 'ספרו', תני: 'תנו', בחרי: 'בחרו',
+  מעדיפה: 'מעדיפים', אלייך: 'אליכם', שתאהבי: 'שתאהבו', שתאהב: 'שתאהבו',
+};
+const ADDRESS = new RegExp(`${B}([וש]?)(?:את|אתה)\\s+(?:הכי\\s+)?(${Object.keys(PLURAL).join('|')})${E}`, 'gu');
+const VERB = new RegExp(`${B}([ו]?)(${Object.keys(VERBS).join('|')})${E}`, 'gu');
+export function neutralAddress(text) {
+  return String(text)
+    .replace(ADDRESS, (all, prefix, verb) => `${prefix}${all.includes('הכי') ? 'הכי ' : ''}${PLURAL[verb]}`)
+    .replace(/(?<![\p{L}])(מה|איזה)\s+(?=(?:הכי\s+)?(?:אוהבים|מחפשים|מעדיפים))/gu, '$1 ')
+    .replace(VERB, (all, prefix, verb) => `${prefix}${VERBS[verb]}`);
+}
+
+// The finished Mano Vino reply, tidied in code: *name* becomes **name** (the widget renders only the double form),
+// a dangling closing fragment ("פסוק קצר:") goes, and the shopper is addressed in the plural when their gender is
+// unknown.
+export function tidyManoVinoReply(text, { shopperTexts = [] } = {}) {
+  let out = String(text)
+    .replace(/(?<![*\p{L}])\*(?!\*)([^*\n]{2,80}?)(?<!\*)\*(?![*\p{L}])/gu, '**$1**')
+    .replace(/(?<=[.!?])\s+[^.!?:\n]{1,30}:\s*$/u, '');
+  if (!shopperGender(shopperTexts)) out = neutralAddress(out);
+  return out === text ? text : out.trim();
+}

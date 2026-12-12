@@ -61,3 +61,22 @@ test('alternatives for a product with no stored embedding: shared hits first, th
   assert.equal(productEmbeddingText({name: 'Enduro 4', description: `<style>.a{}</style><p>${long}</p>`}), `Enduro 4\n${long}`);
   assert.equal(productEmbeddingText({name: 'ברודוג גויאבה', description: 'יצרן / יקב: ללא יצרן\nברקוד: 5056025456587'}), '');
 });
+
+test('a fix that only changes the address or the gender is not applied (Mano Vino, 12.12.2026)', async () => {
+  const {regendered} = await import('./concierge-proofread.mjs');
+  const text = 'מעניקה לו מבנה עשיר. שווה להכיר את אלגריני, אם את מחפשת, מה תרצי, עם הבקקבוק.';
+  const fixes = parseFixes('לו => לו => לה\nאת => אתם\nאם את => אם אתה\nתרצי => תרצה\nהבקקבוק => הבקבוק', text);
+  assert.deepEqual(fixes, [['הבקקבוק', 'הבקבוק']]);
+  assert.equal(regendered('תעדיפי', 'תעדיף'), true);
+  assert.equal(regendered('ריזליג', 'ריזלינג'), false);
+});
+
+test('a Hebrew word is fixed only into a word close to it', () => {
+  const text = 'הגלוין המסורתי, בנכון, פפל, וטוב כ שמחפשים קריניאנים';
+  assert.deepEqual(parseFixes('הגלוין => הגלוריה\nבנכון => בטוח\nפפל => פטל\nכ שמחפשים => כשמחפשים\nקריניאנים => קרינאנים', text),
+    [['פפל', 'פטל'], ['כ שמחפשים', 'כשמחפשים'], ['קריניאנים', 'קרינאנים']]);
+});
+
+test('a protected name keeps its glued Hebrew prefix', () => {
+  assert.deepEqual(parseFixes('הגלווין => הגליווין', 'הגלווין המוכן אזל', 'גלווין'), []);
+});
