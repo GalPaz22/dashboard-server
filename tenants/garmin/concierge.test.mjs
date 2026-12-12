@@ -204,3 +204,24 @@ test('a sold-out outdoor watch gets outdoor watches in stock, nearest price firs
   assert.ok(looksLikeGarminServiceQuery('מועדון לקוחות'));
   assert.ok(!looksLikeGarminServiceQuery('Enduro'));
 });
+
+test('card-id lists, "(דגם 92762)" and order offers leave the reply (Garmin 11.12)', async () => {
+  const {dropLeaks, dropPlanning, dropOrderOffers} = await import('../../concierge.mjs');
+  const shown = [{product_id: '92840', name: 'fēnix® 9 Pro inReach Solar', price: 5549}, {product_id: '92762', name: 'fēnix® 9 Pro inReach', price: 5549}];
+  const leaked = 'הדגם אזל כרגע.\n\nכחלופה, fēnix® 9 Pro inReach (דגם 92762) ב-₪5,549.\n\nוודא להציג את הכרטיסים הנכונים:\n- 92840 (הדגם שאזל)\n- 92762 (החלופה שבמלאי)';
+  assert.equal(dropPlanning(dropLeaks(leaked, shown)), 'הדגם אזל כרגע. כחלופה, fēnix® 9 Pro inReach ב-₪5,549.');
+  assert.equal(dropOrderOffers('Lily 2 Active ב-₪1,549. תרצה שנמשיך להזמנה או יש לך שאלה נוספת על השעון?'), 'Lily 2 Active ב-₪1,549. יש לך שאלה נוספת על השעון?');
+  assert.equal(dropOrderOffers('זמין במבצע. תרצה שנמשיך להזמנה?'), 'זמין במבצע.');
+  for (const keep of ['ההזמנה נשלחת תוך 3 ימי עסקים.', 'איזה צבע תעדיף?', 'fēnix 8 ב-₪3,899 (47 מ"מ).']) assert.equal(dropOrderOffers(keep), keep, keep);
+});
+
+test('reply buttons never offer ordering or navigation', async () => {
+  const {cleanFollowups} = await import('./followups.mjs');
+  assert.deepEqual(cleanFollowups(['מעבר להזמנה', 'מה חיי הסוללה?', 'מעבר לדף הבית', 'יש בצבע אחר?'], {shownCount: 1}), ['מה חיי הסוללה?', 'יש בצבע אחר?']);
+});
+
+test('the Garmin prompt never claims Hebrew on every watch', async () => {
+  const {garminConciergeInstructions} = await import('./concierge.mjs');
+  const text = garminConciergeInstructions({dbName: 'garmin'});
+  for (const must of ['עברית מלאה במכשיר ובאפליקציה', 'לעולם אל תאמר ש"כל שעוני Garmin תומכים בעברית"', 'קרא ל-get_product']) assert.ok(text.includes(must), must);
+});

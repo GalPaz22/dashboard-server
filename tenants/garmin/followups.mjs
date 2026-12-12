@@ -77,6 +77,8 @@ export function cleanFollowups(list, { shopperTexts = [], triggerQuery = '', sho
   return (Array.isArray(list) ? list : [])
     .map((s) => String(s || '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim())
     .filter((s) => shownCount >= 2 || !/ביניהם|השוואה|השווה/.test(s))
+    // 11.12: "מעבר להזמנה", "מעבר לדף הבית": the assistant cannot order or navigate.
+    .filter((s) => !/הזמנה|לסל|עגלה|קופה|רכישה|תשלום ע|דף הבית/.test(s))
     .filter((s) => s && s.length <= 28 && /[\p{L}\p{N}]/u.test(s) && !/[Ѐ-ӿ؀-ۿ]/.test(s) && !/(^|\s)(אתה|את)(\s|$)/.test(s))
     .filter((s) => { const key = said(s); if (!key || echoes.has(key) || seen.has(key)) return false; seen.add(key); return true; })
     .slice(0, 4);

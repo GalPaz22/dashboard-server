@@ -2807,7 +2807,9 @@ export function dropLeaks(text, shown = []) {
   const ids = shown.map((p) => String(p.product_id ?? p.id ?? "")).filter((id) => /^\d{3,}$/.test(id));
   const prices = new Set(shown.map((p) => Number(p.price)).filter((n) => Number.isFinite(n) && n > 0));
   let out = String(text);
-  for (const id of ids) out = out.replace(new RegExp(`\\s*\\((?:מזהה(?: מוצר)?\\s*:?\\s*)?${id}\\)`, "g"), "")
+  // 11.12: "(דגם 92762)" in the text and a closing list "- 92840 (הדגם שאזל)" naming the cards to show.
+  for (const id of ids) out = out.replace(new RegExp(`^[ \\t]*[-*•]?[ \\t]*${id}(?!\\d)[^\\n]*\\n?`, "gm"), "")
+    .replace(new RegExp(`\\s*\\((?:[\\p{L}"]+\\s*:?\\s*){0,2}${id}\\)`, "gu"), "")
     .replace(new RegExp(`\\s*[-–,]?\\s*מזהה(?: מוצר)?\\s*:?\\s*${id}(?!\\d)`, "g"), "");
   out = out.replace(/\s*\((?:מציג|מציגה|מוצגים|מוצג|כאן מוצגים|הכרטיסים)[^()\n]{0,60}\)/g, "")
     .replace(/\s*מזהה(?: מוצר)?\s*:\s*$/u, "")
@@ -2816,16 +2818,30 @@ export function dropLeaks(text, shown = []) {
   return out === text ? text : out.trim();
 }
 
+// The concierge cannot take an order, yet Flash-Lite closes with "תרצה שנמשיך להזמנה?" (Garmin 11.12, after the
+// prompt forbade it): that sentence goes. The shopper orders from the product page.
+const ORDER_OFFER = /(נמשיך|להמשיך|נעבור|לעבור|מעבר|ממשיכים)\s+(ל|אל\s+ה)?(הזמנה|רכישה|קופה|תשלום|סל)|להוסיף\s+(אותו\s+|אותה\s+)?ל(סל|עגלה)/u;
+export function dropOrderOffers(text) {
+  const sentences = String(text).split(/(?<=[.!?])\s+/);
+  const kept = sentences.map((sentence) => {
+    if (!ORDER_OFFER.test(sentence)) return sentence;
+    // "תרצה שנמשיך להזמנה או יש לך שאלה נוספת?" keeps its second half as the question.
+    const rest = sentence.match(/\sאו\s+(יש לך|יש לכם|תרצה|תרצי|תרצו)\s+(.+)$/u);
+    return rest ? `${rest[1]} ${rest[2]}` : "";
+  }).filter(Boolean);
+  return kept.length && kept.join(" ") !== sentences.join(" ") ? kept.join(" ") : text;
+}
+
 export function dropPlanning(text) {
   const sentences = String(text).split(/(?<=[.!?:])\s+/);
-  const kept = sentences.filter((sentence) => !/(^|[^\p{L}])(ו?[הל]?לקוח|ו?[הל]?לקוחה)(?![\p{L}])|אבקש ממנו|אבקש ממנה|אפעיל|`|search_catalog|present_products|get_product|find_alternatives|catalog_facets|בלי רשימות|בלי כוכביות|אין לך יכולת|הכרטיס מוביל לדף|פסקה קצרה,/u.test(sentence));
+  const kept = sentences.filter((sentence) => !/(^|[^\p{L}])(ו?[הל]?לקוח|ו?[הל]?לקוחה)(?![\p{L}])|אבקש ממנו|אבקש ממנה|אפעיל|`|search_catalog|present_products|get_product|find_alternatives|catalog_facets|בלי רשימות|בלי כוכביות|אין לך יכולת|הכרטיס מוביל לדף|פסקה קצרה,|ו?ודא להציג|הכרטיסים הנכונים/u.test(sentence));
   return kept.length && kept.length < sentences.length ? kept.join(" ") : text;
 }
 
 async function proofread(reply, ctx, message) {
   const names = [...(ctx.shown?.values() || [])].map((p) => p.name).join("\n");
   const shownProducts = [...(ctx.shown?.values() || [])];
-  const withoutPlanning = dropForeignLines(dropPlanning(dropLeaks(dropIdLists(reply, [...(ctx.shown?.keys() || [])]), shownProducts)), names);
+  const withoutPlanning = dropForeignLines(dropOrderOffers(dropPlanning(dropLeaks(dropIdLists(reply, [...(ctx.shown?.keys() || [])]), shownProducts))), names);
   if (withoutPlanning !== reply) {
     const checked = await proofreadText(withoutPlanning, ctx, message);
     return { ...checked, text: checked.text, changed: true };
