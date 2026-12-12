@@ -5,6 +5,7 @@ import {createDraftRuntime} from './engine/runtime.mjs';
 import {processProduct} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
+import {soldOutAlternatives} from './alternatives.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -111,7 +112,8 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=4320000
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
   const rt=await current(collection,moduleStore);let r=await rt.search({query:request.query,limit:50});const matches=[...r.matches];
   while(r.nextCursor&&matches.length<500){r=await rt.search({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
-  const attached=request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
+  const alternatives=soldOutAlternatives(matches,rt.products);matches.push(...alternatives);
+  const attached=request.merchandise?await request.merchandise(matches.map(rt.attach)):matches.map(rt.attach),result={...r,matches:attached,total:attached.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision,...(alternatives.length?{soldOutAlternatives:alternatives.length}:{})}};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
