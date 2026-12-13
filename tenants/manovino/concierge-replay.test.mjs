@@ -43,3 +43,32 @@ test('a search copied from a title with its "| המלצה של מנו" tag names
   const rows = [{id: 48243, name: 'די בי סמיון שרדונה | המלצה של מנו', price: 42, url: 'https://www.manovino.co.il/shop/wines/?ItemID=48243'}];
   assert.equal(namedRows('די בי סמיון שרדונה | המלצה של מנו', rows).length, 1);
 });
+
+test('feminine plural is a guess too: "מחכה לכן" becomes "לכם" (13.12.2026)', async () => {
+  const {tidyManoVinoReply: tidy} = await import('./concierge.mjs');
+  assert.equal(tidy('גאבי באלנה מחכה לכן במלאי, ואפשר להשאיר אתכן עם זה.'), 'גאבי באלנה מחכה לכם במלאי, ואפשר להשאיר אתכם עם זה.');
+});
+
+test('a shopper who wrote as a woman or a man is addressed that way, not in the plural', async () => {
+  const {genderedAddress, tidyManoVinoReply: tidy} = await import('./concierge.mjs');
+  assert.equal(tidy('אם תרצו, מה מתוכנן לכם? אם אתם אוהבים אדום, קחו.', {shopperTexts: ['אני מחפשת משהו לארוחת שישי']}),
+    'אם תרצי, מה מתוכנן לך? אם את אוהבת אדום, קחי.');
+  assert.equal(genderedAddress('מה תרצו? ואם אתם מחפשים משהו, נסו את זה', 'm'), 'מה תרצה? ואם אתה מחפש משהו, נסה את זה');
+  assert.equal(genderedAddress('אתם מכירים את היקב?', 'f'), 'אתם מכירים את היקב?');
+});
+
+test('a follow-up about a bottle is read without the chatter around its name', async () => {
+  const {bottleWords} = await import('./concierge.mjs');
+  assert.equal(bottleWords('ומה עם מקאלן 12?'), 'מקאלן 12');
+  assert.equal(bottleWords('משהו לארוחת שישי'), 'משהו לארוחת שישי');
+});
+
+test('the sommelier keeps speaking of himself in the masculine', async () => {
+  const {tidyManoVinoReply: tidy} = await import('./concierge.mjs');
+  assert.equal(tidy('אני ממליצה בחום על טארגה, אם את מגישה בשר.', {shopperTexts: ['אני מחפשת יין']}), 'אני ממליץ בחום על טארגה, אם את מגישה בשר.');
+});
+
+test('a markdown link keeps only its text', async () => {
+  const {tidyManoVinoReply: tidy} = await import('./concierge.mjs');
+  assert.equal(tidy('שווה ללכת על [ברוקרד שאבלי האורגני](https://www.manovino.co.il/shop/?ItemID=1) המצוין.'), 'שווה ללכת על ברוקרד שאבלי האורגני המצוין.');
+});

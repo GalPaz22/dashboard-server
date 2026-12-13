@@ -147,6 +147,8 @@ const VERBS = {
   תספר: 'תספרו', תספרי: 'תספרו', תגיד: 'תגידו', תגידי: 'תגידו', תמצא: 'תמצאו', תמצאי: 'תמצאו', תהנה: 'תהנו', תהני: 'תהנו',
   קח: 'קחו', קחי: 'קחו', נסה: 'נסו', נסי: 'נסו', ספר: 'ספרו', ספרי: 'ספרו', תני: 'תנו', בחרי: 'בחרו',
   מעדיפה: 'מעדיפים', אלייך: 'אליכם', שתאהבי: 'שתאהבו', שתאהב: 'שתאהבו',
+  // Feminine plural is a guess too ("מחכה לכן", 13.12.2026).
+  לכן: 'לכם', אתכן: 'אתכם', שלכן: 'שלכם', אליכן: 'אליכם', בשבילכן: 'בשבילכם',
 };
 const ADDRESS = new RegExp(`${B}([וש]?)(?:את|אתה)\\s+(?:הכי\\s+)?(${Object.keys(PLURAL).join('|')})${E}`, 'gu');
 const VERB = new RegExp(`${B}([ו]?)(${Object.keys(VERBS).join('|')})${E}`, 'gu');
@@ -157,13 +159,43 @@ export function neutralAddress(text) {
     .replace(VERB, (all, prefix, verb) => `${prefix}${VERBS[verb]}`);
 }
 
+// A shopper who wrote as a woman or a man is addressed that way, though the model, told so, still answers in the
+// plural ("אני מחפשת משהו לארוחת שישי" → "תרצו", "לכם", 13.12.2026). Only words that can only be an address change.
+const SINGULAR = {
+  f: { תרצו: 'תרצי', תעדיפו: 'תעדיפי', תאהבו: 'תאהבי', תבחרו: 'תבחרי', תגלו: 'תגלי', תטעמו: 'תטעמי', תשוו: 'תשווי', תוכלו: 'תוכלי',
+    תספרו: 'תספרי', תמצאו: 'תמצאי', קחו: 'קחי', נסו: 'נסי', ספרו: 'ספרי', לכם: 'לך', לכן: 'לך', אליכם: 'אלייך', בשבילכם: 'בשבילך',
+    אתכם: 'אותך', שלכם: 'שלך', שתאהבו: 'שתאהבי', 'אתם מחפשים': 'את מחפשת', 'אתם אוהבים': 'את אוהבת', 'אתם מעדיפים': 'את מעדיפה',
+    'אתם מתכננים': 'את מתכננת', 'אתם יכולים': 'את יכולה', 'אתם רוצים': 'את רוצה', 'אתם צריכים': 'את צריכה' },
+  m: { תרצו: 'תרצה', תעדיפו: 'תעדיף', תאהבו: 'תאהב', תבחרו: 'תבחר', תגלו: 'תגלה', תטעמו: 'תטעם', תשוו: 'תשווה', תוכלו: 'תוכל',
+    תספרו: 'תספר', תמצאו: 'תמצא', קחו: 'קח', נסו: 'נסה', ספרו: 'ספר', לכם: 'לך', לכן: 'לך', אליכם: 'אליך', בשבילכם: 'בשבילך',
+    אתכם: 'אותך', שלכם: 'שלך', שתאהבו: 'שתאהב', 'אתם מחפשים': 'אתה מחפש', 'אתם אוהבים': 'אתה אוהב', 'אתם מעדיפים': 'אתה מעדיף',
+    'אתם מתכננים': 'אתה מתכנן', 'אתם יכולים': 'אתה יכול', 'אתם רוצים': 'אתה רוצה', 'אתם צריכים': 'אתה צריך' },
+};
+const OTHER = { f: { תרצה: 'תרצי', תעדיף: 'תעדיפי', 'אתה מחפש': 'את מחפשת', 'אתה אוהב': 'את אוהבת' }, m: { תרצי: 'תרצה', תעדיפי: 'תעדיף', 'את מחפשת': 'אתה מחפש', אלייך: 'אליך' } };
+export function genderedAddress(text, gender) {
+  const map = { ...SINGULAR[gender], ...OTHER[gender] };
+  if (!map) return String(text);
+  const keys = Object.keys(map).sort((a, b) => b.length - a.length).map(k => k.replace(/\s+/g, '\\s+'));
+  return String(text).replace(new RegExp(`${B}([ו]?)(${keys.join('|')})${E}`, 'gu'), (all, prefix, said) => `${prefix}${map[said.replace(/\s+/g, ' ')]}`);
+}
+
 // The finished Mano Vino reply, tidied in code: *name* becomes **name** (the widget renders only the double form),
 // a dangling closing fragment ("פסוק קצר:") goes, and the shopper is addressed in the plural when their gender is
 // unknown.
 export function tidyManoVinoReply(text, { shopperTexts = [] } = {}) {
   let out = String(text)
+    // A markdown link shows as raw text in the widget ("[ברוקרד שאבלי](https://www.manovino.co.il/...)", 13.12.2026):
+    // the card next to the answer is the link.
+    .replace(/\[([^\]\n]{1,120})\]\((?:https?:\/\/|www\.)[^)\s]*\)/g, '$1')
     .replace(/(?<![*\p{L}])\*(?!\*)([^*\n]{2,80}?)(?<!\*)\*(?![*\p{L}])/gu, '**$1**')
     .replace(/(?<=[.!?])\s+[^.!?:\n]{1,30}:\s*$/u, '');
-  if (!shopperGender(shopperTexts)) out = neutralAddress(out);
+  const gender = shopperGender(shopperTexts);
+  out = gender ? genderedAddress(out, gender) : neutralAddress(out);
+  // The sommelier speaks of himself in the masculine; mirroring a woman made it "אני ממליצה" (13.12.2026).
+  out = out.replace(/(?<![\p{L}])אני\s+(ממליצה|חושבת|מציעה|בטוחה)(?![\p{L}])/gu, (all, word) => `אני ${({ ממליצה: 'ממליץ', חושבת: 'חושב', מציעה: 'מציע', בטוחה: 'בטוח' })[word]}`);
   return out === text ? text : out.trim();
 }
+
+// What a follow-up says around a bottle's name: "ומה עם מקאלן 12?" asks about "מקאלן 12".
+const CHATTER = new Set(['מה', 'ומה', 'עם', 'לגבי', 'יש', 'לכם', 'לך', 'את', 'אולי', 'אפשר', 'גם', 'ואיך', 'איך', 'אם', 'האם', 'על', 'של', 'רוצה', 'ו', 'ה', 'בקבוק', 'קצת', 'אחד', 'ואם', 'אז', 'כמה', 'עולה']);
+export const bottleWords = text => String(text || '').replace(/[?!.,״"׳']/g, ' ').split(/\s+/).filter(w => w && !CHATTER.has(w)).join(' ');
