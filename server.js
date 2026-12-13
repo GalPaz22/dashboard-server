@@ -50,6 +50,7 @@ import {createSemantixTenants} from './tenants/semantix-registry.mjs';
 import {createV2SearchLogger} from './search-logging.mjs';
 import {createLearnedRewrites} from './learned-rewrites.mjs';
 import {startRestockWatch} from './restock-watch.mjs';
+import {startMessaging, registerMessagingRoutes} from './messaging/index.mjs';
 import {startEnrichMissing} from './enrich-missing.mjs';
 const semantixTenants=createSemantixTenants({getDb:async name=>(await getMongoClient()).db(name),merchandise:merchandiseV2});
 const learnedRewrites=createLearnedRewrites({getDb:async name=>(await getMongoClient()).db(name)});
@@ -3220,6 +3221,9 @@ app.get("/cdn/semantix-powered-by.js", (req, res) => {
     "application/javascript"
   );
 });
+
+// Store messaging pages a shopper opens from an e-mail or SMS (cart link, unsubscribe): public, before authentication.
+registerMessagingRoutes(app, { getDb: async name => (await getMongoClient()).db(name), formParser: express.urlencoded({ extended: false, limit: '4kb' }) });
 
 // Apply authentication to all routes except test endpoints, health, cache management, and webhooks
 app.use((req, res, next) => {
@@ -20490,6 +20494,13 @@ const server = app.listen(PORT, async () => {
   // Back-in-stock flags on shopper profiles (restock-watch.mjs). Off unless RESTOCK_WATCH_STORES lists store databases.
   startRestockWatch({
     stores: process.env.RESTOCK_WATCH_STORES,
+    getDb: async name => (await getMongoClient()).db(name),
+    productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
+      .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products',
+  });
+
+  // Abandoned-cart e-mail + SMS (messaging/). Off unless MESSAGING_STORES lists databases; sends only for MESSAGING_LIVE.
+  startMessaging({
     getDb: async name => (await getMongoClient()).db(name),
     productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
       .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products',

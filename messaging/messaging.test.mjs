@@ -1,0 +1,325 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ObjectId } from "mongodb";
+import { signV4, sesSender, sms019Sender, smsNumber, logSender } from "./providers.mjs";
+import { upsertContact, mayMarket, unsubscribeToken, readUnsubscribeToken, revoke, findContact } from "./consent.mjs";
+import { runAbandonedCart, recoveredOrders, MESSAGES } from "./abandoned-cart.mjs";
+import { storeProfile, inSendWindow } from "./stores.mjs";
+import { registerMessagingRoutes } from "./index.mjs";
+
+// ---- just enough of MongoDB ----
+const same = (a, b) => (a instanceof ObjectId || b instanceof ObjectId ? String(a) === String(b) : a === b || (a instanceof Date && +a === +b));
+const get = (doc, path) => path.split(".").reduce((d, k) => (d == null ? d : d[k]), doc);
+const matches = (doc, filter = {}) => Object.entries(filter).every(([key, want]) => {
+  if (key === "$or") return want.some((f) => matches(doc, f));
+  const have = get(doc, key);
+  if (want && typeof want === "object" && !(want instanceof Date) && !(want instanceof ObjectId)) {
+    return Object.entries(want).every(([op, value]) => {
+      if (op === "$in") return value.some((v) => same(have, v));
+      if (op === "$ne") return value === null ? have != null : !same(have, value);
+      if (op === "$type") return value === "string" ? typeof have === "string" : typeof have === value;
+      if (op === "$gte") return have != null && have >= value;
+      throw new Error("unsupported " + op);
+    });
+  }
+  return want === null ? have == null : same(have, want);
+});
+const setPath = (doc, path, value) => { const keys = path.split("."); const last = keys.pop(); let d = doc; for (const k of keys) d = d[k] ||= {}; d[last] = value; };
+const apply = (doc, u) => {
+  for (const [k, v] of Object.entries(u.$set || {})) setPath(doc, k, v);
+  for (const [k, v] of Object.entries(u.$inc || {})) setPath(doc, k, (get(doc, k) || 0) + v);
+  for (const [k, v] of Object.entries(u.$min || {})) if (get(doc, k) === undefined || v < get(doc, k)) setPath(doc, k, v);
+};
+const clone = (v) => (v instanceof ObjectId || v instanceof Date ? v : Array.isArray(v) ? v.map(clone)
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) : v);
+function fakeDb(seed = {}) {
+  const data = Object.fromEntries(Object.entries(seed).map(([k, rows]) => [k, rows.map((r) => ({ _id: new ObjectId(), ...r }))]));
+  const collection = (name) => {
+    const rows = (data[name] ||= []);
+    return {
+      find(filter) {
+        let out = rows.filter((r) => matches(r, filter));
+        const cursor = { sort: () => cursor, limit(n) { out = out.slice(0, n); return cursor; }, toArray: async () => out.map((r) => clone(r)) };
+        return cursor;
+      },
+      findOne: async (filter) => { const r = rows.find((x) => matches(x, filter)); return r ? clone(r) : null; },
+      findOneAndUpdate: async (filter, update) => { const r = rows.find((x) => matches(x, filter)); if (r) apply(r, update); return r ? clone(r) : null; },
+      insertOne: async (doc) => {
+        if (name === MESSAGES && rows.some((r) => r.claim_key === doc.claim_key)) throw Object.assign(new Error("dup"), { code: 11000 });
+        const row = { _id: new ObjectId(), ...clone(doc) };
+        rows.push(row);
+        return { insertedId: row._id };
+      },
+      updateOne: async (filter, update) => { const r = rows.find((x) => matches(x, filter)); if (r) apply(r, update); return { matchedCount: r ? 1 : 0 }; },
+      countDocuments: async (filter) => rows.filter((r) => matches(r, filter)).length,
+      createIndex: async () => {},
+    };
+  };
+  return { databaseName: "shop" + Math.random(), collection, data };
+}
+
+// ---- fixtures ----
+// Tuesday 15.12.2026 10:00 Israel time (08:00 UTC).
+const START = new Date("2026-12-15T08:00:00Z");
+const at = (minutes) => new Date(+START + minutes * 60e3);
+const iso = (minutes) => at(minutes).toISOString();
+const store = { ...storeProfile("manoVino"), address: "שדרות דוגמה 1, תל אביב" };
+const SECRET = "test-secret";
+const BASE = "https://api.example.com";
+
+const cartEvent = (minutes, session = "s1", extra = {}) => ({
+  event_type: "checkout_contact", session_id: session, timestamp: iso(minutes),
+  customer: { email: "dana@example.com", phone: "054-1234567", first_name: "דנה" },
+  products: [{ product_id: "48318", product_name: "פסקווא Zin", quantity: 2, price: 59 }, { product_id: "99", product_name: "אזל", quantity: 1, price: 80 }],
+  ...extra,
+});
+const products = [
+  { ItemID: 48318, name: "פסקווא Zin פרימיטיבו | המלצה של מנו", price: 59, image: "https://img/1.jpg", url: "https://www.manovino.co.il/shop/wines/italy/?ItemID=48318", stockStatus: "instock" },
+  { ItemID: 99, name: "יין שאזל", price: 80, url: "https://www.manovino.co.il/?ItemID=99", stockStatus: "outofstock" },
+];
+
+async function shop({ consent = { email: true, sms: true }, events = [cartEvent(-90)], orders = [] } = {}) {
+  const db = fakeDb({ tracking_events: events, checkout_events: orders, products, session_identities: [] });
+  await upsertContact(db, { email: "dana@example.com", phone: "0541234567", first_name: "דנה" }, { consent, source: "flashy-import", now: at(-10000) });
+  return db;
+}
+const senders = () => ({ email: logSender("email"), sms: logSender("sms") });
+const run = (db, s, minutes, extra = {}) => runAbandonedCart(db, { store, senders: s, secret: SECRET, baseUrl: BASE, live: true, now: at(minutes), ...extra });
+
+// ---- providers ----
+test("Signature V4 matches AWS's published get-vanilla example", () => {
+  const headers = signV4({ method: "GET", url: "https://example.amazonaws.com/", region: "us-east-1", service: "service",
+    accessKeyId: "AKIDEXAMPLE", secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", date: new Date("2015-08-30T12:36:00Z") });
+  assert.equal(headers.authorization, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31");
+});
+
+test("SES sender posts a signed v2 request with one-click unsubscribe headers", async () => {
+  let seen;
+  const send = sesSender({ region: "eu-west-1", accessKeyId: "AK", secretAccessKey: "SK", from: "מנו וינו <shop@mail.example.com>" },
+    { fetchImpl: async (url, init) => { seen = { url, init }; return { ok: true, status: 200, json: async () => ({ MessageId: "m-1" }) }; } });
+  const result = await send({ to: "a@example.com", subject: "s", html: "<p>h</p>", text: "t", unsubscribeUrl: "https://u/1" });
+  assert.deepEqual(result, { ok: true, id: "m-1" });
+  assert.equal(seen.url, "https://email.eu-west-1.amazonaws.com/v2/email/outbound-emails");
+  assert.match(seen.init.headers.authorization, /^AWS4-HMAC-SHA256 Credential=AK\/\d{8}\/eu-west-1\/ses\/aws4_request/);
+  const body = JSON.parse(seen.init.body);
+  assert.deepEqual(body.Content.Simple.Headers.map((h) => h.Name), ["List-Unsubscribe", "List-Unsubscribe-Post"]);
+  const bad = sesSender({ region: "r", accessKeyId: "a", secretAccessKey: "b", from: "f" },
+    { fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ message: "Email address is not verified." }) }) });
+  assert.deepEqual(await bad({ to: "x@y.co", subject: "s", html: "h", text: "t" }), { ok: false, permanent: true, error: "SES 400: Email address is not verified." });
+});
+
+test("019 sender sends 05 numbers with a bearer token and reads status 0 as sent", async () => {
+  let seen;
+  const send = sms019Sender({ username: "mano", token: "T", source: "ManoVino" },
+    { fetchImpl: async (url, init) => { seen = { url, init }; return { ok: true, status: 200, json: async () => ({ status: 0, shipment_id: "777" }) }; } });
+  assert.deepEqual(await send({ to: "+972 54-123-4567", text: "hi", ref: "r1" }), { ok: true, id: "777" });
+  assert.equal(seen.url, "https://019sms.co.il/api");
+  assert.equal(seen.init.headers.authorization, "Bearer T");
+  const sms = JSON.parse(seen.init.body).sms;
+  assert.equal(sms.destinations.phone[0]._, "0541234567");
+  assert.equal(sms.source, "ManoVino");
+  assert.equal((await send({ to: "03-1234567", text: "x" })).permanent, true);
+  assert.equal(smsNumber("972501112233"), "0501112233");
+  assert.throws(() => sms019Sender({ username: "u", token: "t", source: "מנו וינו" }), /11 English/);
+});
+
+// ---- consent ----
+test("consent: granted per channel, revoke is final until the person signs up again", async () => {
+  const db = fakeDb();
+  const c = await upsertContact(db, { email: "A@Example.com", phone: "+972-54-1234567" }, { consent: { email: true }, source: "import" });
+  assert.equal(c.email, "a@example.com");
+  assert.equal(c.phone, "0541234567");
+  assert.equal(mayMarket(c, "email"), true);
+  assert.equal(mayMarket(c, "sms"), false);
+  await revoke(db, c._id, ["email"]);
+  await upsertContact(db, { email: "a@example.com" }, { consent: { email: true }, source: "import" });
+  assert.equal(mayMarket(await findContact(db, { email: "a@example.com" }), "email"), false);
+  await upsertContact(db, { email: "a@example.com" }, { consent: { email: true }, source: "popup", resubscribe: true });
+  assert.equal(mayMarket(await findContact(db, { email: "a@example.com" }), "email"), true);
+});
+
+test("unsubscribe tokens are short, signed and name their channel", () => {
+  const id = new ObjectId();
+  const token = unsubscribeToken(SECRET, id, "sms");
+  assert.ok(token.length <= 40);
+  assert.deepEqual(readUnsubscribeToken(SECRET, token), { contactId: String(id), channel: "sms" });
+  assert.equal(readUnsubscribeToken(SECRET, token.slice(0, -1) + (token.endsWith("A") ? "B" : "A")), null);
+  assert.equal(readUnsubscribeToken("other", token), null);
+});
+
+test("send window: no SMS on Shabbat or at night; e-mail keeps its own hours", () => {
+  assert.equal(inSendWindow(store, "sms", new Date("2026-12-15T08:00:00Z")), true);   // Tue 10:00
+  assert.equal(inSendWindow(store, "sms", new Date("2026-12-15T19:30:00Z")), false);  // Tue 21:30
+  assert.equal(inSendWindow(store, "sms", new Date("2026-12-18T13:00:00Z")), false);  // Fri 15:00
+  assert.equal(inSendWindow(store, "sms", new Date("2026-12-19T10:00:00Z")), false);  // Sat 12:00
+  assert.equal(inSendWindow(store, "email", new Date("2026-12-18T13:00:00Z")), true); // Fri 15:00
+});
+
+// ---- the flow ----
+test("an abandoned cart gets the e-mail after an hour, with live prices, sold-out lines left out, and a way out", async () => {
+  const db = await shop();
+  const s = senders();
+  const early = await run(db, s, -60);
+  assert.equal(early.sent.email, 0);
+  const result = await run(db, s, 0);
+  assert.equal(result.sent.email, 1);
+  const [mail] = s.email.sent;
+  assert.equal(mail.to, "dana@example.com");
+  assert.match(mail.subject, /^פרסומת:/);
+  assert.match(mail.html, /היי דנה/);
+  assert.match(mail.html, /פסקווא Zin פרימיטיבו/);
+  assert.doesNotMatch(mail.html, /שאזל/);
+  assert.match(mail.html, /utm_campaign=abandoned_cart/);
+  assert.match(mail.html, /שדרות דוגמה 1/);
+  assert.ok(mail.unsubscribeUrl.startsWith(`${BASE}/m/u/manoVino/`));
+  const [doc] = db.data[MESSAGES];
+  assert.equal(doc.status, "sent");
+  assert.deepEqual(doc.items.map((i) => i.product_id), ["48318"]);
+  // Nothing is sent twice.
+  assert.equal((await run(db, s, 5)).sent.email, 0);
+  assert.equal(s.email.sent.length, 1);
+});
+
+test("the next day the SMS follows, and nothing after that", async () => {
+  const db = await shop();
+  const s = senders();
+  await run(db, s, 0);
+  assert.equal((await run(db, s, 600)).sent.sms, 0);           // too early
+  const next = await run(db, s, 23 * 60);
+  assert.equal(next.sent.sms, 1);
+  assert.match(s.sms.sent[0].text, /^פרסומת: דנה, /);
+  assert.match(s.sms.sent[0].text, /להסרה: https:\/\/api\.example\.com\/m\/u\/manoVino\//);
+  assert.equal((await run(db, s, 30 * 60)).sent.sms, 0);
+});
+
+test("no message to someone who bought, by session or by e-mail on another device", async () => {
+  const bought = await shop({ orders: [{ event_type: "checkout_completed", session_id: "s1", timestamp: iso(-30) }] });
+  assert.equal((await run(bought, senders(), 0)).bought, 1);
+  const elsewhere = await shop({ orders: [{ event_type: "checkout_completed", session_id: "phone", timestamp: iso(-20), customer: { email: "DANA@example.com" } }] });
+  assert.equal((await run(elsewhere, senders(), 0)).bought, 1);
+});
+
+test("without consent nothing is sent; e-mail refused still lets the SMS come", async () => {
+  const none = await shop({ consent: {} });
+  const s = senders();
+  const r = await run(none, s, 0);
+  assert.equal(r.noConsent.email, 1);
+  assert.equal(s.email.sent.length + s.sms.sent.length, 0);
+  const smsOnly = await shop({ consent: { sms: true } });
+  const s2 = senders();
+  await run(smsOnly, s2, 0);
+  await run(smsOnly, s2, 23 * 60);
+  assert.equal(s2.email.sent.length, 0);
+  assert.equal(s2.sms.sent.length, 1);
+  const unknown = fakeDb({ tracking_events: [cartEvent(-90)], checkout_events: [], products });
+  assert.equal((await run(unknown, senders(), 0)).noContact, 1);
+});
+
+test("one abandoned cart per person a week, even with two carts in the same run", async () => {
+  const db = await shop({ events: [cartEvent(-90, "s1"), cartEvent(-80, "s2", { products: [{ product_id: "48318", quantity: 6, price: 59 }] })] });
+  const s = senders();
+  const r = await run(db, s, 0);
+  assert.equal(r.sent.email, 1);
+  assert.equal(r.capped, 1);
+});
+
+test("two server instances running at once send one message", async () => {
+  const db = await shop();
+  const s = senders();
+  await Promise.all([run(db, s, 0), run(db, s, 0)]);
+  assert.equal(s.email.sent.length, 1);
+});
+
+test("a failure that may pass is tried again; a permanent one is not", async () => {
+  const db = await shop();
+  let calls = 0;
+  const flaky = { email: async () => (++calls === 1 ? { ok: false, permanent: false, error: "SES 503" } : { ok: true, id: "x" }), sms: logSender("sms") };
+  assert.equal((await run(db, flaky, 0)).failed, 1);
+  assert.equal((await run(db, flaky, 10)).sent.email, 1);
+  const db2 = await shop();
+  let calls2 = 0;
+  const dead = { email: async () => { calls2++; return { ok: false, permanent: true, error: "SES 400" }; }, sms: logSender("sms") };
+  await run(db2, dead, 0);
+  await run(db2, dead, 10);
+  assert.equal(calls2, 1);
+});
+
+test("a cart found too late for the e-mail gets only the SMS, and a two-day-old cart nothing", async () => {
+  const db = await shop();
+  const s = senders();
+  const r = await run(db, s, 25 * 60);
+  assert.equal(r.sent.email, 0);
+  assert.equal(r.tooLate, 1);
+  assert.equal((await run(db, s, 25 * 60 + 10)).sent.sms, 1);
+  const old = await shop();
+  const s2 = senders();
+  await run(old, s2, 49 * 60);
+  await run(old, s2, 49 * 60 + 10);
+  assert.equal(s2.email.sent.length + s2.sms.sent.length, 0);
+});
+
+test("dry run writes nothing and reports what would go out", async () => {
+  const db = await shop();
+  const s = senders();
+  const r = await runAbandonedCart(db, { store, senders: s, secret: SECRET, baseUrl: BASE, live: false, now: at(0) });
+  assert.equal(r.wouldSendCount, 1);
+  assert.equal(r.wouldSend[0].value, 118);
+  assert.equal((db.data[MESSAGES] || []).length, 0);
+  assert.equal(s.email.sent.length, 0);
+});
+
+test("an order after the message counts as recovered", async () => {
+  const db = await shop();
+  await run(db, senders(), 0);
+  db.data[MESSAGES][0].dry = false;
+  db.data.checkout_events.push({ _id: new ObjectId(), event_type: "checkout_completed", session_id: "other", timestamp: iso(120), total: 118, customer: { email: "dana@example.com" } });
+  assert.deepEqual(await recoveredOrders(db, { from: at(-1000) }), { sent: 1, carts: 1, recovered: 1, revenue: 118 });
+});
+
+// ---- public pages ----
+function fakeApp() {
+  const routes = {};
+  const app = { get: (p, ...h) => { routes["GET " + p] = h; }, post: (p, ...h) => { routes["POST " + p] = h; } };
+  const call = async (method, path, params, body) => {
+    const handlers = routes[`${method} ${path}`];
+    const res = { headers: {}, statusCode: 200, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.statusCode = c; return this; },
+      send(b) { this.body = b; return this; }, end() { return this; }, redirect(c, u) { this.statusCode = c; this.location = u; return this; } };
+    const req = { params, body, method };
+    for (const h of handlers) await new Promise((resolve) => { const r = h(req, res, resolve); if (r?.then) r.then(resolve); else if (h.length < 3) resolve(); });
+    return res;
+  };
+  return { app, call };
+}
+
+test("cart link counts the click and opens the checkout with the cart to restore", async () => {
+  const db = await shop();
+  await run(db, senders(), 0);
+  const { app, call } = fakeApp();
+  registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: "manoVino", MESSAGING_SECRET: SECRET }, log: { log() {}, error() {} } });
+  const id = String(db.data[MESSAGES][0]._id);
+  const res = await call("GET", "/m/c/:store/:id", { store: "manoVino", id });
+  assert.equal(res.statusCode, 302);
+  const url = new URL(res.location);
+  assert.equal(url.pathname, "/0/Checkout");
+  assert.equal(url.searchParams.get("smx_cart"), "48318x2");
+  assert.equal(url.searchParams.get("smx_m"), id);
+  assert.equal(db.data[MESSAGES][0].clicks, 1);
+  assert.equal((await call("GET", "/m/c/:store/:id", { store: "garmin", id })).statusCode, 404);
+});
+
+test("unsubscribe page asks first, then revokes the channel (or both)", async () => {
+  const db = await shop();
+  const contact = db.data.marketing_contacts[0];
+  const { app, call } = fakeApp();
+  registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: "manoVino", MESSAGING_SECRET: SECRET }, log: { log() {}, error() {} } });
+  const token = unsubscribeToken(SECRET, contact._id, "email");
+  const page = await call("GET", "/m/u/:store/:token", { store: "manoVino", token });
+  assert.match(page.body, /<form method="post">/);
+  assert.equal(mayMarket(db.data.marketing_contacts[0], "email"), true);
+  await call("POST", "/m/u/:store/:token", { store: "manoVino", token }, {});
+  assert.equal(mayMarket(db.data.marketing_contacts[0], "email"), false);
+  assert.equal(mayMarket(db.data.marketing_contacts[0], "sms"), true);
+  await call("POST", "/m/u/:store/:token", { store: "manoVino", token }, { all: "1" });
+  assert.equal(mayMarket(db.data.marketing_contacts[0], "sms"), false);
+  assert.equal((await call("GET", "/m/u/:store/:token", { store: "manoVino", token: token + "x" })).statusCode, 404);
+});
