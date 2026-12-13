@@ -291,7 +291,7 @@ function fakeApp() {
   return { app, call };
 }
 
-test("cart link counts the click and opens the checkout with the cart to restore", async () => {
+test("cart link counts the click and sends the cart to restore to the site", async () => {
   const db = await shop();
   await run(db, senders(), 0);
   const { app, call } = fakeApp();
@@ -300,7 +300,7 @@ test("cart link counts the click and opens the checkout with the cart to restore
   const res = await call("GET", "/m/c/:store/:id", { store: "manoVino", id });
   assert.equal(res.statusCode, 302);
   const url = new URL(res.location);
-  assert.equal(url.pathname, "/0/Checkout");
+  assert.equal(url.pathname, "/");
   assert.equal(url.searchParams.get("smx_cart"), "48318x2");
   assert.equal(url.searchParams.get("smx_m"), id);
   assert.equal(db.data[MESSAGES][0].clicks, 1);

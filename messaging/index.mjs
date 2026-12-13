@@ -70,8 +70,9 @@ export function registerMessagingRoutes(app, { getDb, formParser = (req, res, ne
           { $inc: { clicks: 1 }, $min: { clicked_at: new Date() } }, { projection: { items: 1, channel: 1, flow: 1 } });
         const doc = message?.value ?? message;
         if (doc?.items?.length) {
-          const url = new URL(store.checkoutUrl);
-          // The site script puts these back in the cart when they are missing (another device, an emptied cart).
+          // The site script puts these back in the cart when they are missing (another device, an emptied cart), then
+          // opens the checkout. Not the checkout itself: with an empty cart it sends the shopper home without the parameter.
+          const url = new URL(store.site + "/");
           url.searchParams.set("smx_cart", doc.items.map((i) => `${i.product_id}x${i.quantity}`).join(","));
           target = trackedUrl(url.toString(), { channel: doc.channel, flow: doc.flow, messageId: req.params.id });
         }
