@@ -71,7 +71,7 @@ test('other merchants keep product-card enforcement and original model configura
   const events=[],calls=[],ctx=context([doc('1','שעון')]);ctx.store={dbName:'garmin',products:'products'};
   await runAgent({messages:[user('שעון')],ctx,onEvent:e=>events.push(e),modelClient:client([[{text:'שעון'}],[call('present_products',{product_ids:['1']})],[{text:'הנה השעון'}]],calls)});
   assert.ok(calls.length>1);assert.ok(events.some(e=>e.products?.length));
-  assert.deepEqual(conciergeModelConfig(store),{model:'gemini-3.5-flash-lite',thinkingLevel:'LOW'});
+  assert.deepEqual(conciergeModelConfig(store),{model:'gemini-3.8-flash',thinkingLevel:'LOW'});
   assert.doesNotMatch(buildSystemPrompt(ctx.store),/כללי תשובה מחייבים — סטימצקי/);
   assert.match(buildSystemPrompt(store),/כללי תשובה מחייבים — סטימצקי/);
 });

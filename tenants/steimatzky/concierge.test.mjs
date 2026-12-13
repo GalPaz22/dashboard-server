@@ -69,7 +69,7 @@ test('an in-stock edition found in the catalog stops the sold-out moment', async
 test('Steimatzky runs on Flash-Lite low and gets the bookstore instructions', () => {
   const store = {dbName: 'steimatzky'};
   assert.ok(isSteimatzky(store));
-  assert.deepEqual(conciergeModelConfig(store), {model: 'gemini-3.5-flash-lite', thinkingLevel: 'LOW'});
+  assert.deepEqual(conciergeModelConfig(store), {model: 'gemini-3.8-flash', thinkingLevel: 'LOW'});
   assert.match(buildSystemPrompt(store), /יועץ הספרים של סטימצקי/);
   assert.doesNotMatch(buildSystemPrompt({dbName: 'garmin'}), /סטימצקי/);
 });

@@ -7,9 +7,9 @@ import {createSearchService} from '../../pilot/beautics/semantic.mjs';
 import {processProduct} from '../../pilot/beautics/core.mjs';
 const store={dbName:'woo-beautics-shop-co-il',products:'products',conciergeEnabled:true};
 
-test('Beautics uses Flash-Lite with minimal thinking while other stores retain their configured model',()=>{
-  assert.deepEqual(conciergeModelConfig(store),{model:'gemini-3.5-flash-lite',thinkingLevel:'MINIMAL'});
-  assert.deepEqual(conciergeModelConfig({dbName:'garmin'}),{model:'gemini-3.5-flash-lite',thinkingLevel:'LOW'});
+test('Beautics and Garmin use Gemini 3.8 Flash with low thinking while other stores retain their configured model',()=>{
+  assert.deepEqual(conciergeModelConfig(store),{model:'gemini-3.8-flash',thinkingLevel:'LOW'});
+  assert.deepEqual(conciergeModelConfig({dbName:'garmin'}),{model:'gemini-3.8-flash',thinkingLevel:'LOW'});
   assert.deepEqual(conciergeModelConfig({dbName:'other'}),{
     model:process.env.CONCIERGE_MODEL||'gemini-3.7-flash',
     thinkingLevel:{minimal:'MINIMAL',low:'LOW'}[process.env.CONCIERGE_EFFORT||'low']||'MEDIUM',

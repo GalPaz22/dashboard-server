@@ -147,13 +147,19 @@ const VERBS = {
   תספר: 'תספרו', תספרי: 'תספרו', תגיד: 'תגידו', תגידי: 'תגידו', תמצא: 'תמצאו', תמצאי: 'תמצאו', תהנה: 'תהנו', תהני: 'תהנו',
   קח: 'קחו', קחי: 'קחו', נסה: 'נסו', נסי: 'נסו', ספר: 'ספרו', ספרי: 'ספרו', תני: 'תנו', בחרי: 'בחרו',
   מעדיפה: 'מעדיפים', אלייך: 'אליכם', שתאהבי: 'שתאהבו', שתאהב: 'שתאהבו',
-  // Feminine plural is a guess too ("מחכה לכן", 13.12.2026).
-  לכן: 'לכם', אתכן: 'אתכם', שלכן: 'שלכם', אליכן: 'אליכם', בשבילכן: 'בשבילכם',
+  // Feminine plural is a guess too ("מחכה לכן", 13.12.2026). "לכן" itself is mostly "therefore": see feminineToYou.
+  אתכן: 'אתכם', שלכן: 'שלכם', אליכן: 'אליכם', בשבילכן: 'בשבילכם',
 };
+// "לכן" is "therefore" ("ולכן הוא מתאים") far more often than "to you, feminine plural"; mapping every "לכן" to "לכם"
+// turned "ולכן" into "ולכם" (13.12.2026). Only "לכן" after a word that takes "to you", or closing a sentence, is an address.
+const TO_YOU_FEMININE = new RegExp(`${'(?<![\\p{L}])'}((?:מחכה|מחכים|מחכות|מתאים|מתאימה|מתאימים|יתאים|יתאימו|כדאי|מומלץ|שווה|נשאר|נשארו|יש|הכנתי|בחרתי|שמרתי)\\s+)לכן(?=\\s*(?:[.,!?;:)]|$)|\\s+(?!הוא|היא|הם|הן|זה|זו|כדאי|אני|אפשר|מומלץ|שווה)\\p{L})|(?<![\\p{L}ו])לכן(?=\\s*[.!?]|\\s*$)`, 'gu');
+function feminineToYou(text, to) {
+  return String(text).replace(TO_YOU_FEMININE, (all, before) => `${before || ''}${to}`);
+}
 const ADDRESS = new RegExp(`${B}([וש]?)(?:את|אתה)\\s+(?:הכי\\s+)?(${Object.keys(PLURAL).join('|')})${E}`, 'gu');
 const VERB = new RegExp(`${B}([ו]?)(${Object.keys(VERBS).join('|')})${E}`, 'gu');
 export function neutralAddress(text) {
-  return String(text)
+  return feminineToYou(text, 'לכם')
     .replace(ADDRESS, (all, prefix, verb) => `${prefix}${all.includes('הכי') ? 'הכי ' : ''}${PLURAL[verb]}`)
     .replace(/(?<![\p{L}])(מה|איזה)\s+(?=(?:הכי\s+)?(?:אוהבים|מחפשים|מעדיפים))/gu, '$1 ')
     .replace(VERB, (all, prefix, verb) => `${prefix}${VERBS[verb]}`);
@@ -163,11 +169,11 @@ export function neutralAddress(text) {
 // plural ("אני מחפשת משהו לארוחת שישי" → "תרצו", "לכם", 13.12.2026). Only words that can only be an address change.
 const SINGULAR = {
   f: { תרצו: 'תרצי', תעדיפו: 'תעדיפי', תאהבו: 'תאהבי', תבחרו: 'תבחרי', תגלו: 'תגלי', תטעמו: 'תטעמי', תשוו: 'תשווי', תוכלו: 'תוכלי',
-    תספרו: 'תספרי', תמצאו: 'תמצאי', קחו: 'קחי', נסו: 'נסי', ספרו: 'ספרי', לכם: 'לך', לכן: 'לך', אליכם: 'אלייך', בשבילכם: 'בשבילך',
+    תספרו: 'תספרי', תמצאו: 'תמצאי', קחו: 'קחי', נסו: 'נסי', ספרו: 'ספרי', לכם: 'לך', אליכם: 'אלייך', בשבילכם: 'בשבילך',
     אתכם: 'אותך', שלכם: 'שלך', שתאהבו: 'שתאהבי', 'אתם מחפשים': 'את מחפשת', 'אתם אוהבים': 'את אוהבת', 'אתם מעדיפים': 'את מעדיפה',
     'אתם מתכננים': 'את מתכננת', 'אתם יכולים': 'את יכולה', 'אתם רוצים': 'את רוצה', 'אתם צריכים': 'את צריכה' },
   m: { תרצו: 'תרצה', תעדיפו: 'תעדיף', תאהבו: 'תאהב', תבחרו: 'תבחר', תגלו: 'תגלה', תטעמו: 'תטעם', תשוו: 'תשווה', תוכלו: 'תוכל',
-    תספרו: 'תספר', תמצאו: 'תמצא', קחו: 'קח', נסו: 'נסה', ספרו: 'ספר', לכם: 'לך', לכן: 'לך', אליכם: 'אליך', בשבילכם: 'בשבילך',
+    תספרו: 'תספר', תמצאו: 'תמצא', קחו: 'קח', נסו: 'נסה', ספרו: 'ספר', לכם: 'לך', אליכם: 'אליך', בשבילכם: 'בשבילך',
     אתכם: 'אותך', שלכם: 'שלך', שתאהבו: 'שתאהב', 'אתם מחפשים': 'אתה מחפש', 'אתם אוהבים': 'אתה אוהב', 'אתם מעדיפים': 'אתה מעדיף',
     'אתם מתכננים': 'אתה מתכנן', 'אתם יכולים': 'אתה יכול', 'אתם רוצים': 'אתה רוצה', 'אתם צריכים': 'אתה צריך' },
 };
@@ -176,7 +182,7 @@ export function genderedAddress(text, gender) {
   const map = { ...SINGULAR[gender], ...OTHER[gender] };
   if (!map) return String(text);
   const keys = Object.keys(map).sort((a, b) => b.length - a.length).map(k => k.replace(/\s+/g, '\\s+'));
-  return String(text).replace(new RegExp(`${B}([ו]?)(${keys.join('|')})${E}`, 'gu'), (all, prefix, said) => `${prefix}${map[said.replace(/\s+/g, ' ')]}`);
+  return feminineToYou(text, 'לך').replace(new RegExp(`${B}([ו]?)(${keys.join('|')})${E}`, 'gu'), (all, prefix, said) => `${prefix}${map[said.replace(/\s+/g, ' ')]}`);
 }
 
 // The finished Mano Vino reply, tidied in code: *name* becomes **name** (the widget renders only the double form),

@@ -62,11 +62,13 @@ const MODEL = process.env.CONCIERGE_MODEL || "gemini-3.7-flash";
 const EFFORT = process.env.CONCIERGE_EFFORT || "low";
 // "minimal" only on models that accept it — gemini-3.7-flash answers MINIMAL with a 400.
 const THINKING_LEVEL = { minimal: "MINIMAL", low: "LOW" }[EFFORT] || "MEDIUM";
+// Live concierge stores: gemini-3.8-flash, thinking LOW (it answers MINIMAL with a 400). Blind replay of 70 real
+// conversations, 13.12.2026: judged 7.0/8.4 against Flash-Lite's 5.2/5.6, and no foreign letters, where Flash-Lite
+// wrote Arabic/Korean letters inside Hebrew words in 6 of 115 turns ("برיצה", "לكم"). Cost: turns take ~11 s at p50
+// against ~4 s. Earlier: Garmin MINIMAL left "lily" unanswered (01.11); Steimatzky on 3.5 Flash was ~13 s (05.11).
+export const CONCIERGE_LIVE_MODEL = "gemini-3.8-flash";
 export function conciergeModelConfig(store) {
-  if (isBeautics(store)) return { model: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" };
-  // Garmin: MINIMAL left "lily" with no answer at all in the 2026-11-01 benchmark; LOW didn't.
-  // Steimatzky tried gemini-3.5-flash on 05.11: better answers, but ~13 s a turn; back on Flash-Lite for speed.
-  if (store?.dbName === "garmin" || isSteimatzky(store) || isManoVino(store)) return { model: "gemini-3.5-flash-lite", thinkingLevel: "LOW" };
+  if (isBeautics(store) || store?.dbName === "garmin" || isSteimatzky(store) || isManoVino(store)) return { model: CONCIERGE_LIVE_MODEL, thinkingLevel: "LOW" };
   return { model: MODEL, thinkingLevel: THINKING_LEVEL };
 }
 const MAX_TOKENS = Number(process.env.CONCIERGE_MAX_TOKENS) || 8000;
@@ -1611,7 +1613,7 @@ async function reviewNonLiteralQuery({ query, products, store, ctx }) {
     const timer = setTimeout(() => controller.abort(), TRIGGER_REVIEW_TIMEOUT_MS);
     try {
       const response = await client.models.generateContent({
-        model: isBeautics(store) ? conciergeModelConfig(store).model : TRIGGER_REVIEW_MODEL,
+        model: isBeautics(store) ? "gemini-3.5-flash-lite" : TRIGGER_REVIEW_MODEL,
         contents: userPrompt,
         config: {
           abortSignal: controller.signal,
@@ -3521,5 +3523,5 @@ export function mountConcierge(app, deps) {
     }
   });
 
-  console.log(`[CONCIERGE] mounted — model ${MODEL}, effort ${EFFORT}; Beautics gemini-3.5-flash-lite, effort minimal; Garmin and Steimatzky gemini-3.5-flash-lite, effort low`);
+  console.log(`[CONCIERGE] mounted — model ${MODEL}, effort ${EFFORT}; Garmin, Steimatzky, Mano Vino and Beautics ${CONCIERGE_LIVE_MODEL}, effort low`);
 }

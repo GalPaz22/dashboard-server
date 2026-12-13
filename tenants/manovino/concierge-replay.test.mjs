@@ -72,3 +72,11 @@ test('a markdown link keeps only its text', async () => {
   const {tidyManoVinoReply: tidy} = await import('./concierge.mjs');
   assert.equal(tidy('שווה ללכת על [ברוקרד שאבלי האורגני](https://www.manovino.co.il/shop/?ItemID=1) המצוין.'), 'שווה ללכת על ברוקרד שאבלי האורגני המצוין.');
 });
+
+test('"לכן" meaning "therefore" stays; only "לכן" addressing the shopper changes (13.12.2026)', async () => {
+  const {genderedAddress, tidyManoVinoReply: tidy} = await import('./concierge.mjs');
+  assert.equal(tidy('היין הזה יבש, ולכן הוא מתאים לדגים. לכן, כדאי לנסות.'), 'היין הזה יבש, ולכן הוא מתאים לדגים. לכן, כדאי לנסות.');
+  assert.equal(tidy('שמרתי לכן שני בקבוקים.'), 'שמרתי לכם שני בקבוקים.');
+  assert.equal(genderedAddress('ולכן הוא מתאים, והוא מחכה לכן במלאי.', 'f'), 'ולכן הוא מתאים, והוא מחכה לך במלאי.');
+  assert.equal(genderedAddress('ולכן הוא מתאים.', 'm'), 'ולכן הוא מתאים.');
+});
