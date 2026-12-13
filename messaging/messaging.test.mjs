@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ObjectId } from "mongodb";
-import { signV4, sesSender, sms019Sender, smsNumber, logSender } from "./providers.mjs";
+import { signV4, sesSender, sms019Sender, flashySmsSender, sendersFromEnv, smsNumber, logSender } from "./providers.mjs";
 import { upsertContact, mayMarket, unsubscribeToken, readUnsubscribeToken, revoke, findContact } from "./consent.mjs";
 import { runAbandonedCart, recoveredOrders, MESSAGES } from "./abandoned-cart.mjs";
 import { storeProfile, inSendWindow } from "./stores.mjs";
@@ -127,6 +127,27 @@ test("019 sender sends 05 numbers with a bearer token and reads status 0 as sent
   await shared({ to: "0541234567", text: "x", source: "Garmin" });
   assert.equal(JSON.parse(seen.init.body).sms.source, "Garmin");
   assert.equal((await shared({ to: "0541234567", text: "x" })).permanent, true);
+});
+
+test("Flashy sender posts the store's sender, a 972 number and our text with the API key", async () => {
+  let seen;
+  const send = flashySmsSender({ apiKey: "K" },
+    { fetchImpl: async (url, init) => { seen = { url, init }; return { ok: true, status: 200, json: async () => ({ success: true, data: null }) }; } });
+  assert.deepEqual(await send({ to: "054-123-4567", text: "פרסומת: שלום", source: "ManoVino" }), { ok: true, id: null });
+  assert.equal(seen.url, "https://api.flashy.app/messages/sms");
+  assert.equal(seen.init.headers["x-api-key"], "K");
+  assert.deepEqual(JSON.parse(seen.init.body), { message: { from: "ManoVino", to: "972541234567", message: "פרסומת: שלום", transactional: false } });
+  const broke = flashySmsSender({ apiKey: "K" }, { fetchImpl: async () => ({ ok: false, status: 402, json: async () => ({ success: false, message: "Not enough credits" }) }) });
+  assert.deepEqual(await broke({ to: "0541234567", text: "x", source: "ManoVino" }), { ok: false, permanent: true, error: "Flashy 402: Not enough credits" });
+  assert.equal((await send({ to: "0541234567", text: "x" })).permanent, true);
+  assert.equal((await send({ to: "03-1234567", text: "x", source: "ManoVino" })).permanent, true);
+});
+
+test("the SMS gateway comes from the environment, and dry runs never reach one", () => {
+  const quiet = { log() {} };
+  assert.equal(sendersFromEnv({ FLASHY_API_KEY: "K" }, { live: false, log: quiet }).sms.sent.length, 0);
+  assert.equal(sendersFromEnv({ FLASHY_API_KEY: "K" }, { live: true, log: quiet }).sms.name, "sendSms");
+  assert.ok(sendersFromEnv({ SMS_PROVIDER: "019" , FLASHY_API_KEY: "K" }, { live: true, log: quiet }).sms.sent);
 });
 
 // ---- consent ----

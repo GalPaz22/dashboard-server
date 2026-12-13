@@ -5,7 +5,7 @@
 //   MESSAGING_LIVE         of those, the ones that really send (also needs the store's profile complete)
 //   MESSAGING_SECRET       signs unsubscribe links (required)
 //   MESSAGING_BASE_URL     public address of this server, e.g. https://api.semantix-ai.com
-//   SES_*, MESSAGING_EMAIL_FROM, SMS019_USERNAME, SMS019_TOKEN (one Semantix 019 account; each store sends under its own smsSource)
+//   SES_*, MESSAGING_EMAIL_FROM, SMS_PROVIDER ("flashy" | "019"), FLASHY_API_KEY or SMS019_USERNAME + SMS019_TOKEN; each store sends under its own smsSource
 import { ObjectId } from "mongodb";
 import { runAbandonedCart, MESSAGES } from "./abandoned-cart.mjs";
 import { CONTACTS, readUnsubscribeToken, revoke } from "./consent.mjs";

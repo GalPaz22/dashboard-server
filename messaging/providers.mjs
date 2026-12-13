@@ -116,6 +116,40 @@ export function sms019Sender(config, { fetchImpl = fetch } = {}) {
   };
 }
 
+/** Israeli mobile in Flashy's form (972xxxxxxxxx, no +), or null. */
+export function intlNumber(phone) {
+  const local = smsNumber(phone);
+  return local ? "972" + local.slice(1) : null;
+}
+
+/**
+ * SMS through Flashy's API (POST /messages/sms), for a store whose sender name is already approved there. We decide
+ * who gets what and when; Flashy only delivers. The text carries our own removal link. Flashy returns no message id.
+ * config: {apiKey, source?}.
+ */
+export function flashySmsSender(config, { fetchImpl = fetch } = {}) {
+  if (!config?.apiKey) throw new Error("Flashy sender needs apiKey");
+  if (config.source && !SOURCE.test(config.source)) throw new Error("Flashy source must be up to 11 English letters or digits");
+  const url = "https://api.flashy.app/messages/sms";
+  return async function sendSms({ to, text, source = config.source }) {
+    if (!SOURCE.test(String(source ?? ""))) return { ok: false, permanent: true, error: "no valid sender name (up to 11 English letters or digits)" };
+    const phone = intlNumber(to);
+    if (!phone) return { ok: false, permanent: true, error: "not an Israeli mobile number" };
+    const body = JSON.stringify({ message: { from: source, to: phone, message: text, transactional: false } });
+    try {
+      const response = await fetchImpl(url, { method: "POST", headers: { "content-type": "application/json", "x-api-key": config.apiKey }, body });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.success === true) return { ok: true, id: null };
+      const detail = data.message || data.error || (data.errors && JSON.stringify(data.errors)) || "not sent";
+      // Bad key, no credits, bad request: retrying will not help. Throttling and server errors may pass.
+      const permanent = response.status >= 400 && response.status < 500 && response.status !== 429;
+      return { ok: false, permanent, error: `Flashy ${response.status}: ${String(detail).slice(0, 200)}` };
+    } catch (error) {
+      return { ok: false, permanent: false, error: `Flashy request failed: ${error.message}` };
+    }
+  };
+}
+
 /** Sends nothing; for dry runs and tests. Keeps what it was given in `sent`. */
 export function logSender(channel, log = null) {
   const sent = [];
@@ -134,8 +168,11 @@ export function sendersFromEnv(env = process.env, { live = false, log = console 
     ? sesSender({ region: env.SES_REGION || "eu-west-1", accessKeyId: env.SES_ACCESS_KEY_ID, secretAccessKey: env.SES_SECRET_ACCESS_KEY,
       from: env.MESSAGING_EMAIL_FROM, replyTo: env.MESSAGING_EMAIL_REPLY_TO, configurationSet: env.SES_CONFIGURATION_SET })
     : logSender("email", log);
-  const sms = live && env.SMS019_TOKEN
-    ? sms019Sender({ username: env.SMS019_USERNAME, token: env.SMS019_TOKEN, source: env.SMS019_SOURCE, test: env.SMS019_TEST === "1" })
+  // SMS_PROVIDER picks the gateway: "flashy" (default while Mano Vino's sender name lives there) or "019".
+  const provider = env.SMS_PROVIDER || (env.FLASHY_API_KEY ? "flashy" : "019");
+  const sms = !live ? logSender("sms", log)
+    : provider === "flashy" && env.FLASHY_API_KEY ? flashySmsSender({ apiKey: env.FLASHY_API_KEY })
+    : provider === "019" && env.SMS019_TOKEN ? sms019Sender({ username: env.SMS019_USERNAME, token: env.SMS019_TOKEN, source: env.SMS019_SOURCE, test: env.SMS019_TEST === "1" })
     : logSender("sms", log);
   return { email, sms };
 }
