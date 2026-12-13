@@ -186,7 +186,7 @@ export async function runAbandonedCart(db, { store, senders, secret, baseUrl, li
     const result = step.channel === "email"
       ? await senders.email({ to: contact.email, subject: content.subject, html: content.html, text: content.text, unsubscribeUrl,
         tags: { flow: FLOW, store: store.dbName } })
-      : await senders.sms({ to: contact.phone, text: content.text, campaign: `${store.dbName} ${FLOW}`, ref: messageId.toHexString() });
+      : await senders.sms({ to: contact.phone, text: content.text, source: store.smsSource, campaign: `${store.dbName} ${FLOW}`, ref: messageId.toHexString() });
     if (result.ok) {
       summary.sent[step.channel]++;
       await messages.updateOne({ _id: messageId }, { $set: { status: "sent", sent_at: now, provider_id: result.id, dry: !!result.dry } });

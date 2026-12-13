@@ -79,18 +79,24 @@ export function smsNumber(phone) {
   return /^05\d{8}$/.test(digits) ? digits : null;
 }
 
-/** SMS through 019. config: {username, token, source (≤11 letters/digits), test}. */
+const SOURCE = /^[A-Za-z0-9]{1,11}$/;
+
+/**
+ * SMS through 019. One account (Semantix) sends for several stores: each message names its sender (`source`, the
+ * store's approved sender name); config.source is only the fallback. config: {username, token, source?, test}.
+ */
 export function sms019Sender(config, { fetchImpl = fetch } = {}) {
-  const missing = ["username", "token", "source"].filter((k) => !config?.[k]);
+  const missing = ["username", "token"].filter((k) => !config?.[k]);
   if (missing.length) throw new Error(`019 sender needs ${missing.join(", ")}`);
-  if (!/^[A-Za-z0-9]{1,11}$/.test(config.source)) throw new Error("019 source must be up to 11 English letters or digits");
+  if (config.source && !SOURCE.test(config.source)) throw new Error("019 source must be up to 11 English letters or digits");
   const url = config.test ? "https://019sms.co.il/api/test" : "https://019sms.co.il/api";
-  return async function sendSms({ to, text, campaign, ref }) {
+  return async function sendSms({ to, text, campaign, ref, source = config.source }) {
+    if (!SOURCE.test(String(source ?? ""))) return { ok: false, permanent: true, error: "no valid sender name (up to 11 English letters or digits)" };
     const phone = smsNumber(to);
     if (!phone) return { ok: false, permanent: true, error: "not an Israeli mobile number" };
     const body = JSON.stringify({ sms: {
       user: { username: config.username },
-      source: config.source,
+      source,
       destinations: { phone: [{ $: { id: String(ref ?? "") }, _: phone }] },
       message: text,
       // Our own removal link is in the text; 019's would unsubscribe on their side without telling us.

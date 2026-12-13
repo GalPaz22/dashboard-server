@@ -121,6 +121,12 @@ test("019 sender sends 05 numbers with a bearer token and reads status 0 as sent
   assert.equal((await send({ to: "03-1234567", text: "x" })).permanent, true);
   assert.equal(smsNumber("972501112233"), "0501112233");
   assert.throws(() => sms019Sender({ username: "u", token: "t", source: "מנו וינו" }), /11 English/);
+  // One account, many stores: the message's own sender wins.
+  const shared = sms019Sender({ username: "semantix", token: "T" },
+    { fetchImpl: async (url, init) => { seen = { init }; return { ok: true, status: 200, json: async () => ({ status: 0, shipment_id: "1" }) }; } });
+  await shared({ to: "0541234567", text: "x", source: "Garmin" });
+  assert.equal(JSON.parse(seen.init.body).sms.source, "Garmin");
+  assert.equal((await shared({ to: "0541234567", text: "x" })).permanent, true);
 });
 
 // ---- consent ----
@@ -188,6 +194,7 @@ test("the next day the SMS follows, and nothing after that", async () => {
   const next = await run(db, s, 23 * 60);
   assert.equal(next.sent.sms, 1);
   assert.match(s.sms.sent[0].text, /^פרסומת: דנה, /);
+  assert.equal(s.sms.sent[0].source, "ManoVino");
   assert.match(s.sms.sent[0].text, /להסרה: https:\/\/api\.example\.com\/m\/u\/manoVino\//);
   assert.equal((await run(db, s, 30 * 60)).sent.sms, 0);
 });
