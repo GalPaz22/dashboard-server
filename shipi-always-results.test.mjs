@@ -50,3 +50,18 @@ test('a barcode finds its product without the leading zero or with one digit off
  const word=createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['xyz']},matches:[],total:0})});
  assert.ok((await word({query:'xyz',limit:12})).total>0);
 });
+
+test('a guessed list (nothing found at all) is flagged noClearResults; guard alternatives are not',async()=>{
+ const products=[product('a'),product('b')];
+ const empty=await createSearchService(products,profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['xyz']},matches:[],total:0})})({query:'xyz',limit:12});
+ assert.ok(empty.matches.length);assert.equal(empty.metadata.noClearResults,true);
+ const guard=await createSearchService([product('yes')],profile(true),unavailable,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'matched',plan:{terms:[]},matches:[product('yes')],total:1})})({query:'sxguard0modeliphone99',limit:12});
+ assert.ok(guard.matches.length);assert.notEqual(guard.metadata.noClearResults,true);
+});
+
+test('candidates the model rejects all leave a guess that is flagged noClearResults',async()=>{
+ const products=[product('a'),product('b')];
+ const rejectAll=async()=>({data:{matches:[]}});
+ const r=await createSearchService(products,profile(true),rejectAll,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['xyz']},matches:[],total:0})})({query:'xyz',limit:12});
+ assert.ok(r.matches.length);assert.equal(r.metadata.rankedByModel,false);assert.equal(r.metadata.noClearResults,true,JSON.stringify(r.metadata));
+});

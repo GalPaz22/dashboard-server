@@ -84,7 +84,12 @@ export function createSearchService(products, client, generate, {ttlMs=600000,ma
         result=await closest(key,result,false);
         if(hooks?.has('rerank'))try{result={...result,matches:await hooks.rerank(result.matches,key)};}catch{}
         if(!result.matches.length)result={...result,matches:visible.slice(0,12)};
+        result={...result,metadata:{...result.metadata,noClearResults:true}};
       }
+      // No clear results: nothing was found, or the model rejected every candidate and closest() fell back to a guess by
+      // shared words (rankedByModel false). The storefront may put the merchant's own chosen products here instead
+      // (tenants/shipi/search.mjs). Alternatives the model picked, and literal matches that miss a guard, are kept.
+      if(result.metadata?.closestFallback&&result.metadata?.rankedByModel===false)result={...result,metadata:{...result.metadata,noClearResults:true}};
       const required=key.match(/\bsxguard0[a-z0-9]+\b/g)||[];
       const forbidden=(key.match(/\bsxavoid0[a-z0-9]+\b/g)||[]).map(t=>t.replace(/^sxavoid0/,'sxguard0'));
       const differs=p=>required.some(t=>!(p.tags||[]).includes(t))||forbidden.some(t=>(p.tags||[]).includes(t));

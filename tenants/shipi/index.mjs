@@ -10,7 +10,17 @@ export function storefrontResponse(result,modern=true){
  const token=result.nextCursor?manifest.tokenPrefix+result.nextCursor:null;
  return {...result,matches:products,products,metadata:{...result.metadata,searchEngine:'semantix-'+manifest.slug},pagination:{totalAvailable:result.total,returned:products.length,hasMore:!!token,nextToken:token,nextCursor:result.nextCursor,secondBatchToken:null,categoryFilterToken:null,hasCategoryFiltering:false}};
 }
-export function createTenantRoutes({getDb,search=createTenantSearch({loadRows:createRowLoader()}),enabled=req=>{const s=req.store?.semantix;return !!s&&s.module===manifest.slug&&s.enabled===true;},onError=null,onServed=()=>{}}={}){
+// The dashboard arrangement (סידור תוצאות) whose products stand in when a search has no clear results.
+export const FALLBACK_QUERY='נייד';
+// The merchant's arranged products for the fallback phrase, read on every such search so a dashboard edit applies at
+// once. The same merchandise step as every module (rules, pins, hidden/sold-out filter); a preview request, so nothing
+// is recorded against that phrase.
+function fallbackFor(req,merchandise){
+ if(typeof merchandise!=='function')return null;
+ const shadow={method:'POST',store:req.store,query:{},body:{query:FALLBACK_QUERY},get:h=>String(h).toLowerCase()==='x-semantix-preview'?'dashboard':req.get?.(h)};
+ return async()=>(await merchandise(shadow,[])).map(p=>p.id??p._id).filter(id=>id!=null);
+}
+export function createTenantRoutes({getDb,merchandise=null,search=createTenantSearch({loadRows:createRowLoader()}),enabled=req=>{const s=req.store?.semantix;return !!s&&s.module===manifest.slug&&s.enabled===true;},onError=null,onServed=()=>{}}={}){
  const mine=req=>!!manifest.dbName&&req.store?.dbName===manifest.dbName;
  // Staff (signed-in store employees, token issued by the plugin) also see sold-out products, after the in-stock ones.
  const staff=req=>isStaffToken(req.get?.(STAFF_HEADER));
@@ -18,7 +28,7 @@ export function createTenantRoutes({getDb,search=createTenantSearch({loadRows:cr
   const limit=request.limit===undefined||request.limit===null||request.limit===''?undefined:Number(request.limit);
   if(limit!==undefined&&(!Number.isInteger(limit)||limit<1||limit>50))return res.status(400).json({error:'Invalid limit'});
   if(request.cursor?typeof request.cursor!=='string'||!request.cursor:typeof request.query!=='string'||!request.query.trim()||request.query.length>300)return res.status(400).json({error:'Invalid request'});
-  try{const db=await getDb(manifest.dbName);const result=await search({collection:db.collection(req.store.products||manifest.collection||'products'),sessions:db.collection('semantix_'+manifest.slug.replace(/-/g,'_')+'_sessions'),moduleStore:db.collection('semantix_module'),request:{...request,limit,staff:staff(req)}});
+  try{const db=await getDb(manifest.dbName);const result=await search({collection:db.collection(req.store.products||manifest.collection||'products'),sessions:db.collection('semantix_'+manifest.slug.replace(/-/g,'_')+'_sessions'),moduleStore:db.collection('semantix_module'),request:{...request,limit,staff:staff(req),...(request.query!==undefined?{fallback:fallbackFor(req,merchandise),fallbackQuery:FALLBACK_QUERY}:{})}});
    res.setHeader('X-Semantix-Tenant',manifest.slug+'@'+(result.metadata?.revision??manifest.revision));if(staff(req))res.setHeader('Cache-Control','private, no-store');if(result.nextCursor)res.setHeader('X-Next-Token',manifest.tokenPrefix+result.nextCursor);onServed();return res.json(storefrontResponse(result,modern));}
   catch(error){if(error.message==='Search expired; start a new search'||error.message==='Invalid cursor')return res.status(410).json({error:'Search expired; start a new search'});
    console.error('[SEMANTIX '+manifest.slug+']',error.message);

@@ -119,7 +119,16 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
   const rt=await current(collection,moduleStore),run=request.staff===true&&typeof rt.searchStaff==='function'?rt.searchStaff:rt.search;let r=await run({query:request.query,limit:50});const matches=[...r.matches];
   while(r.nextCursor&&matches.length<500){r=await run({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
-  const attached=matches.map(rt.attach),result={...r,matches:attached,total:matches.length,nextCursor:null,metadata:{...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision}};
+  let attached=matches.map(rt.attach),metadata={...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision};
+  // No clear results: the products the merchant arranged in the dashboard for the fallback phrase replace the engine's
+  // guess, in the merchant's order (in stock and shown in the store only). No arrangement, or a failure, keeps the guess.
+  if(r.metadata?.noClearResults&&typeof request.fallback==='function'){
+   try{const ids=await request.fallback(),byId=new Map();for(const p of rt.products)byId.set(String(p.id).split(':').pop(),p);
+    const cards=[...new Set(ids.map(id=>String(id).split(':').pop()))].map(id=>byId.get(id)).filter(p=>p&&p.hidden!==true&&p.stockStatus!=='outofstock');
+    if(cards.length){metadata={...metadata,curatedFallback:request.fallbackQuery||true,guessedCount:matches.length};attached=cards.map(rt.attach);}}
+   catch(e){metadata={...metadata,curatedFallbackError:e.message};}
+  }
+  const result={...r,matches:attached,total:attached.length,nextCursor:null,metadata};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
