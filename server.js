@@ -3398,7 +3398,7 @@ app.use((req,res,next)=>{
 });
 mountConcierge(app, conciergeDeps);
 // Mano Vino: photograph a bottle on the site, get its product page (pilot; the page decides who sees the button).
-const manoVinoBottleScan = createBottleScan({ getDb: async () => (await getMongoClient()).db('manoVino') });
+const manoVinoBottleScan = createBottleScan({ getDb: async () => (await getMongoClient()).db('manoVino'), embedText: (text) => getQueryEmbedding(text) });
 app.post('/manovino/bottle-scan', authenticate, manoVinoBottleScan.handler);
 app.post('/manovino/bottle-scan/event', authenticate, manoVinoBottleScan.event);
 const garminTaste = createGarminTaste({ getCollection: async () => (await getMongoClient()).db('garmin').collection('products') });
