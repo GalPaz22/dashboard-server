@@ -17,9 +17,14 @@ export const FALLBACK_QUERY='נייד';
 // is recorded against that phrase.
 function fallbackFor(req,merchandise){
  if(typeof merchandise!=='function')return null;
- const shadow={method:'POST',store:req.store,query:{},body:{query:FALLBACK_QUERY},get:h=>String(h).toLowerCase()==='x-semantix-preview'?'dashboard':req.get?.(h)};
+ const shadow={method:'POST',store:shipiStore(req.store),query:{},body:{query:FALLBACK_QUERY},get:h=>String(h).toLowerCase()==='x-semantix-preview'?'dashboard':req.get?.(h)};
  return async()=>(await merchandise(shadow,[])).map(p=>p.id??p._id).filter(id=>id!=null);
 }
+// Dashboard merchandising (pins, hidden products, permanent rules) for Shipi. Product boost stays with the engine: Shipi
+// ranks in tiers (device, exact model, title) and ~2,900 rows carry boost 1, so sorting the whole list by boost would
+// bury the product the shopper named. A boost experiment, if one runs, still replaces this.
+const NO_BOOST=new Proxy({},{get:(_,k)=>typeof k==='string'?0:undefined});
+export const shipiStore=store=>({...store,experimentBoosts:store?.experimentBoosts??NO_BOOST});
 export function createTenantRoutes({getDb,merchandise=null,search=createTenantSearch({loadRows:createRowLoader()}),enabled=req=>{const s=req.store?.semantix;return !!s&&s.module===manifest.slug&&s.enabled===true;},onError=null,onServed=()=>{}}={}){
  const mine=req=>!!manifest.dbName&&req.store?.dbName===manifest.dbName;
  // Staff (signed-in store employees, token issued by the plugin) also see sold-out products, after the in-stock ones.
@@ -28,7 +33,7 @@ export function createTenantRoutes({getDb,merchandise=null,search=createTenantSe
   const limit=request.limit===undefined||request.limit===null||request.limit===''?undefined:Number(request.limit);
   if(limit!==undefined&&(!Number.isInteger(limit)||limit<1||limit>50))return res.status(400).json({error:'Invalid limit'});
   if(request.cursor?typeof request.cursor!=='string'||!request.cursor:typeof request.query!=='string'||!request.query.trim()||request.query.length>300)return res.status(400).json({error:'Invalid request'});
-  try{const db=await getDb(manifest.dbName);const result=await search({collection:db.collection(req.store.products||manifest.collection||'products'),sessions:db.collection('semantix_'+manifest.slug.replace(/-/g,'_')+'_sessions'),moduleStore:db.collection('semantix_module'),request:{...request,limit,staff:staff(req),...(request.query!==undefined?{fallback:fallbackFor(req,merchandise),fallbackQuery:FALLBACK_QUERY}:{})}});
+  try{const db=await getDb(manifest.dbName);const result=await search({collection:db.collection(req.store.products||manifest.collection||'products'),sessions:db.collection('semantix_'+manifest.slug.replace(/-/g,'_')+'_sessions'),moduleStore:db.collection('semantix_module'),request:{...request,limit,staff:staff(req),...(request.query!==undefined?{fallback:fallbackFor(req,merchandise),fallbackQuery:FALLBACK_QUERY,...(merchandise?{merchandise:matches=>merchandise({...req,method:req.method,body:req.body,query:req.query,get:h=>req.get?.(h),store:shipiStore(req.store)},matches)}:{})}:{})}});
    res.setHeader('X-Semantix-Tenant',manifest.slug+'@'+(result.metadata?.revision??manifest.revision));if(staff(req))res.setHeader('Cache-Control','private, no-store');if(result.nextCursor)res.setHeader('X-Next-Token',manifest.tokenPrefix+result.nextCursor);onServed();return res.json(storefrontResponse(result,modern));}
   catch(error){if(error.message==='Search expired; start a new search'||error.message==='Invalid cursor')return res.status(410).json({error:'Search expired; start a new search'});
    console.error('[SEMANTIX '+manifest.slug+']',error.message);

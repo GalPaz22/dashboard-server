@@ -128,6 +128,9 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
     if(cards.length){metadata={...metadata,curatedFallback:request.fallbackQuery||true,guessedCount:matches.length};attached=cards.map(rt.attach);}}
    catch(e){metadata={...metadata,curatedFallbackError:e.message};}
   }
+  // The dashboard's arrangement for this query (pins first, hidden products out) over the whole list, before it is saved
+  // for paging. A failure keeps the engine's list.
+  if(typeof request.merchandise==='function'){try{attached=await request.merchandise(attached);}catch(e){metadata={...metadata,merchandiseError:e.message};}}
   const result={...r,matches:attached,total:attached.length,nextCursor:null,metadata};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
