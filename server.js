@@ -30,6 +30,7 @@ import { searchBeautics } from './tenants/beautics/search.mjs';
 import { storefrontResponse } from './tenants/beautics/response.mjs';
 import { createBeauticsLoadMore } from './tenants/beautics/pagination.mjs';
 import {createGarminRoutes} from './tenants/garmin/routes.mjs';
+import {createBottleScan} from './tenants/manovino/bottle-scan.mjs';
 import {applyMerchantRanking} from './merchant-ranking.mjs';
 import {findPinnedRuleForQuery} from './pinned-matching.mjs';
 import {applySerpPresentation} from './serp-presentation.mjs';
@@ -3396,6 +3397,10 @@ app.use((req,res,next)=>{
   return defaultConciergeTrigger(req,res,next);
 });
 mountConcierge(app, conciergeDeps);
+// Mano Vino: photograph a bottle on the site, get its product page (pilot; the page decides who sees the button).
+const manoVinoBottleScan = createBottleScan({ getDb: async () => (await getMongoClient()).db('manoVino') });
+app.post('/manovino/bottle-scan', authenticate, manoVinoBottleScan.handler);
+app.post('/manovino/bottle-scan/event', authenticate, manoVinoBottleScan.event);
 const garminTaste = createGarminTaste({ getCollection: async () => (await getMongoClient()).db('garmin').collection('products') });
 mountVisitorProfiles(app, { express, getStoreConfigByApiKey, getMongoClient, tasteSource: (dbName) => (dbName === 'garmin' ? garminTaste : null) });
 
