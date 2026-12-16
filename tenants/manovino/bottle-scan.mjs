@@ -162,7 +162,9 @@ verdict "same" when the label's producer and wine agree with the name, with noth
 }
 
 const volumeOf = p => (p.CustomFields || []).find(f => f && f.Name === 'נפח')?.ItemValue || '';
-const forShopper = p => ({ id: String(p.id), name: p.name, price: p.price, salePrice: p.onSale && p.salePrice ? p.salePrice : undefined, image: p.image, url: p.url });
+const forShopper = p => ({ id: String(p.id), name: p.name, price: p.price, salePrice: p.onSale && p.salePrice ? p.salePrice : undefined, image: p.image, url: p.url, inStock: p.stockStatus === 'instock' });
+// What the site shows: not hidden (retired / removed from the site), not under /shop/inactive/. In stock or sold out.
+const SHOWN = { hidden: { $ne: true }, image: { $type: 'string', $ne: '' }, url: { $type: 'string', $not: /\/shop\/inactive\//i } };
 
 // embedText: the store's text embedding (server.js getQueryEmbedding, text-embedding-3-large, the same model as
 // products.embedding), used to find in-stock wines like the one photographed when the shop doesn't carry it.
@@ -170,21 +172,20 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
   let cached = null, loading = null;
   const seen = new Map();
 
-  // In-stock products with a photo and a vector; vectors as Float32Array (~2 MB for the whole shop).
+  // Every bottle the site shows (in stock and sold out) with a photo and a vector; Float32Array, ~3 MB.
   async function index() {
     if (cached && now() - cached.at < INDEX_TTL_MS) return cached;
     if (loading) return loading;
     loading = (async () => {
       const db = await getDb();
       const products = await db.collection('products').find(
-        { stockStatus: 'instock', image: { $type: 'string', $ne: '' }, url: { $type: 'string', $not: /\/shop\/inactive\//i } },
-        { projection: { id: 1, name: 1, price: 1, salePrice: 1, onSale: 1, image: 1, url: 1, CustomFields: 1 } }).toArray();
+        SHOWN, { projection: { id: 1, name: 1, price: 1, salePrice: 1, onSale: 1, image: 1, url: 1, stockStatus: 1, CustomFields: 1 } }).toArray();
       const images = [...new Set(products.map(p => p.image))];
       const vectors = new Map();
       for (const row of await db.collection('bottle_images').find({ image: { $in: images }, model: EMBED_MODEL, dimensions: DIMENSIONS }, { projection: { image: 1, vector: 1 } }).toArray())
         if (validVector(row.vector)) vectors.set(row.image, Float32Array.from(row.vector));
       const entries = products.filter(p => vectors.has(p.image)).map(p => ({ image: p.image, vector: vectors.get(p.image), product: { ...forShopper(p), volume: volumeOf(p) } }));
-      cached = { at: now(), entries, inStock: products.length };
+      cached = { at: now(), entries, shown: products.length };
       return cached;
     })().finally(() => { loading = null; });
     return loading;
@@ -224,8 +225,27 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
       const verdict = await nameCheck(out.label, found.name, { key: k, fetchImpl }).catch(e => { console.warn('[BOTTLE-SCAN] name check', e.message); return 'unknown'; });
       if (verdict === 'different') { out.nameCheck = { id: found.id, verdict }; found = null; out.found = null; out.autoOpen = false; }
     }
-    const similar = found || !out.bottleVisible ? [] : await similarTo(out, candidates, byId);
-    return { ...out, found, similar, matches: out.matches.map(m => ({ ...byId.get(m.id), confidence: m.confidence })), indexed: idx.entries.length, inStock: idx.inStock, top: groups.slice(0, 3).map(g => ({ ids: g.products.map(p => p.id), similarity: +g.similarity.toFixed(4) })) };
+    // Three outcomes: in stock → its page + one more like it; sold out → notify-me + in-stock options like it;
+    // not on the menu → options like what the label says.
+    const similar = !out.bottleVisible ? [] : found ? await likeProduct(found, found.inStock ? 1 : 4) : await similarTo(out, candidates, byId);
+    const outcome = !out.bottleVisible ? 'no_bottle' : found ? (found.inStock ? 'in_stock' : 'sold_out') : 'not_carried';
+    return { ...out, outcome, found, similar, matches: out.matches.map(m => ({ ...byId.get(m.id), confidence: m.confidence })), indexed: idx.entries.length, shown: idx.shown, top: groups.slice(0, 3).map(g => ({ ids: g.products.map(p => p.id), similarity: +g.similarity.toFixed(4) })) };
+  }
+
+  // In-stock wines nearest to a product we carry, by its own catalog embedding (the same vectors the concierge uses).
+  async function likeProduct(product, limit) {
+    try {
+      const db = await getDb();
+      const self = await db.collection('products').findOne({ id: Number(product.id) }, { projection: { embedding: 1 } }) || await db.collection('products').findOne({ id: product.id }, { projection: { embedding: 1 } });
+      if (!Array.isArray(self?.embedding) || !self.embedding.length) return [];
+      const rows = await db.collection('products').aggregate([
+        { $vectorSearch: { index: 'vector_index', path: 'embedding', queryVector: self.embedding, numCandidates: 150, limit: 12, filter: { stockStatus: 'instock', hidden: { $ne: true } } } },
+        { $project: { id: 1, name: 1, price: 1, salePrice: 1, onSale: 1, image: 1, url: 1, stockStatus: 1 } }
+      ]).toArray();
+      const boxes = /מארז/.test(product.name || '');
+      return rows.filter(r => String(r.id) !== String(product.id) && r.image && typeof r.url === 'string' && !/\/shop\/inactive\//i.test(r.url) && (boxes || !/מארז/.test(r.name || '')))
+        .slice(0, limit).map(forShopper);
+    } catch (e) { console.warn('[BOTTLE-SCAN] like product', e.message); return []; }
   }
 
   // Not in the shop (or not sure enough): the bottles the model thought might be it, then in-stock wines whose text
@@ -235,7 +255,7 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
     const text = out.identified?.description;
     // A gift box (מארז) is "similar" to a single bottle only when the photo is of a box.
     const boxes = /מארז/.test(text || '') || /מארז|gift|box/i.test(out.label || '');
-    const add = p => { if (p && p.url && !seenIds.has(p.id) && picked.length < limit && (boxes || !/מארז/.test(p.name || ''))) { seenIds.add(p.id); picked.push(p); } };
+    const add = p => { if (p && p.url && p.inStock !== false && !seenIds.has(p.id) && picked.length < limit && (boxes || !/מארז/.test(p.name || ''))) { seenIds.add(p.id); picked.push(p); } };
     out.matches.forEach(m => add(byId.get(m.id)));
     if (text && embedText) {
       try {
@@ -244,7 +264,7 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
           const db = await getDb();
           const rows = await db.collection('products').aggregate([
             { $vectorSearch: { index: 'vector_index', path: 'embedding', queryVector, numCandidates: 150, limit: 12, filter: { stockStatus: 'instock', hidden: { $ne: true } } } },
-            { $project: { id: 1, name: 1, price: 1, salePrice: 1, onSale: 1, image: 1, url: 1 } }
+            { $project: { id: 1, name: 1, price: 1, salePrice: 1, onSale: 1, image: 1, url: 1, stockStatus: 1 } }
           ]).toArray();
           rows.filter(r => r.image && typeof r.url === 'string' && !/\/shop\/inactive\//i.test(r.url)).forEach(r => add(forShopper(r)));
         }
@@ -267,11 +287,11 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
     if (!allowed(who)) { log({ error: 'quota' }); return res.status(429).json({ error: 'too_many_scans' }); }
     try {
       const out = await scan(photo);
-      log({ bottleVisible: out.bottleVisible, label: out.label, identified: out.identified, matches: out.matches.map(m => ({ id: m.id, confidence: m.confidence })), found: out.found?.id || null, nameCheck: out.nameCheck || null, similar: out.similar.map(p => p.id), top: out.top, model: VERIFY_MODEL });
-      console.log(`[BOTTLE-SCAN] ${now() - started}ms → ${out.found ? 'found ' + out.found.id : 'similar ' + (out.similar.map(p => p.id).join(',') || 'none')} · ${out.identified.description}`);
-      const shopper = p => p && { id: p.id, name: p.name, price: p.price, salePrice: p.salePrice, image: p.image, url: p.url, volume: p.volume || undefined };
+      log({ bottleVisible: out.bottleVisible, label: out.label, identified: out.identified, matches: out.matches.map(m => ({ id: m.id, confidence: m.confidence })), outcome: out.outcome, found: out.found?.id || null, nameCheck: out.nameCheck || null, similar: out.similar.map(p => p.id), top: out.top, model: VERIFY_MODEL });
+      console.log(`[BOTTLE-SCAN] ${now() - started}ms → ${out.outcome}${out.found ? ' ' + out.found.id : ''} · similar ${out.similar.map(p => p.id).join(',') || 'none'} · ${out.identified.description}`);
+      const shopper = p => p && { id: p.id, name: p.name, price: p.price, salePrice: p.salePrice, image: p.image, url: p.url, inStock: p.inStock, volume: p.volume || undefined };
       res.set('Cache-Control', 'no-store');
-      return res.json({ scan_id: scanId, bottleVisible: out.bottleVisible, label: out.label, identified: out.identified.description, found: shopper(out.found), similar: out.similar.map(shopper) });
+      return res.json({ scan_id: scanId, outcome: out.outcome, bottleVisible: out.bottleVisible, label: out.label, identified: out.identified.description, found: shopper(out.found), similar: out.similar.map(shopper) });
     } catch (e) {
       console.warn('[BOTTLE-SCAN]', e.message);
       log({ error: e.message });
@@ -279,11 +299,11 @@ export function createBottleScan({ getDb, key = () => process.env.GEMINI_API_KEY
     }
   }
 
-  // POST /manovino/bottle-scan/event {scan_id, action: open|retry|search|close, id?} — what the shopper did next.
+  // POST /manovino/bottle-scan/event {scan_id, action: open|retry|search|close|notify|similar, id?} — what the shopper did next.
   async function event(req, res) {
     if (req.store?.dbName !== 'manoVino') return res.status(404).json({ error: 'not_found' });
     const { scan_id: scanId, action, id } = req.body || {};
-    if (typeof scanId !== 'string' || !/^[0-9a-f-]{36}$/.test(scanId) || !['open', 'retry', 'search', 'close'].includes(action)) return res.status(400).json({ error: 'invalid' });
+    if (typeof scanId !== 'string' || !/^[0-9a-f-]{36}$/.test(scanId) || !['open', 'retry', 'search', 'close', 'notify', 'similar'].includes(action)) return res.status(400).json({ error: 'invalid' });
     try {
       const db = await getDb();
       await db.collection('bottle_scans').updateOne({ scan_id: scanId }, { $push: { events: { $each: [{ action, id: id == null ? null : String(id).slice(0, 20), at: new Date(now()) }], $slice: -20 } } });

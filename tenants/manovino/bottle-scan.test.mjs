@@ -47,7 +47,7 @@ function fakeDb({ products, images }) {
   return {
     inserted, updated,
     collection(name) {
-      if (name === 'products') return { find: find(products) };
+      if (name === 'products') return { find: find(products), findOne: async q => products.find(p => String(p.id) === String(q.id)) || null, aggregate: () => ({ toArray: async () => [] }) };
       if (name === 'bottle_images') return { find: (q) => ({ toArray: async () => images.filter(r => q.image.$in.includes(r.image)) }) };
       if (name === 'bottle_scans') return { insertOne: async d => { inserted.push(d); }, updateOne: async (q, u) => { updated.push([q, u]); } };
       throw new Error(name);
@@ -58,7 +58,7 @@ const res = () => { const r = { statusCode: 200, headers: {}, status(c) { r.stat
 
 test('the route answers only Mano Vino, returns shop data and logs no photo', async () => {
   const db = fakeDb({
-    products: [{ id: 47910, name: 'גראז׳ דה פאפא לבן', price: 152, image: 'A', url: 'https://www.manovino.co.il/shop/wines/israel/?ItemID=47910' }, { id: 47917, name: 'אחר', price: 99, image: 'B', url: 'u2' }],
+    products: [{ id: 47910, name: 'גראז׳ דה פאפא לבן', price: 152, image: 'A', url: 'https://www.manovino.co.il/shop/wines/israel/?ItemID=47910', stockStatus: 'instock' }, { id: 47917, name: 'אחר', price: 99, image: 'B', url: 'u2', stockStatus: 'instock' }],
     images: [{ image: 'A', vector: vec(0), model: EMBED_MODEL, thumb: Buffer.from('a'), mime: 'image/jpeg' }, { image: 'B', vector: vec(1), model: EMBED_MODEL, thumb: Buffer.from('b'), mime: 'image/jpeg' }]
   });
   let seenCandidates;
@@ -75,7 +75,8 @@ test('the route answers only Mano Vino, returns shop data and logs no photo', as
   assert.equal(r.statusCode, 200);
   assert.equal(seenCandidates[0].image, 'A');
   assert.equal(seenCandidates[0].thumb.data, Buffer.from('a').toString('base64'));
-  assert.deepEqual(r.body.found, { id: '47910', name: 'גראז׳ דה פאפא לבן', price: 152, salePrice: undefined, image: 'A', url: 'https://www.manovino.co.il/shop/wines/israel/?ItemID=47910', volume: undefined });
+  assert.equal(r.body.outcome, 'in_stock');
+  assert.deepEqual(r.body.found, { id: '47910', name: 'גראז׳ דה פאפא לבן', price: 152, salePrice: undefined, image: 'A', url: 'https://www.manovino.co.il/shop/wines/israel/?ItemID=47910', inStock: true, volume: undefined });
   assert.deepEqual(r.body.similar, []);
   await new Promise(r => setTimeout(r, 0));
   assert.equal(db.inserted.length, 1);
@@ -122,25 +123,27 @@ test('a slow comparison is retried once with the six closest photos', async () =
 });
 
 test('not in the shop: what it might be first, then in-stock wines like the description, never retired or gift boxes', async () => {
-  const products = [{ id: 1, name: 'קרוב', image: 'A', url: 'u1' }, { id: 2, name: 'אחר', image: 'B', url: 'u2' }];
-  const db = fakeDb({ products, images: [{ image: 'A', vector: vec(0), thumb: Buffer.from('a') }, { image: 'B', vector: vec(1), thumb: Buffer.from('b') }] });
+  const products = [{ id: 1, name: 'קרוב', image: 'A', url: 'u1', stockStatus: 'instock' }, { id: 2, name: 'אחר', image: 'B', url: 'u2', stockStatus: 'instock' }, { id: 3, name: 'אזל', image: 'C', url: 'u3', stockStatus: 'outofstock' }];
+  const db = fakeDb({ products, images: [{ image: 'A', vector: vec(0), thumb: Buffer.from('a') }, { image: 'B', vector: vec(1), thumb: Buffer.from('b') }, { image: 'C', vector: vec(0), thumb: Buffer.from('c') }] });
   const products2 = db.collection('products');
   let pipeline;
-  products2.aggregate = p => { pipeline = p; return { toArray: async () => [{ id: 7, name: 'דורו אדום', image: 'I7', url: '/shop/wines/portugal/?ItemID=7' }, { id: 8, name: 'ישן', image: 'I8', url: '/shop/inactive/?ItemID=8' }, { id: 9, name: 'מארז מזח | כשר', image: 'I9', url: 'u9' }, { id: 2, name: 'אחר', image: 'B', url: 'u2' }] }; };
+  products2.aggregate = p => { pipeline = p; return { toArray: async () => [{ id: 7, name: 'דורו אדום', image: 'I7', url: '/shop/wines/portugal/?ItemID=7', stockStatus: 'instock' }, { id: 8, name: 'ישן', image: 'I8', url: '/shop/inactive/?ItemID=8', stockStatus: 'instock' }, { id: 9, name: 'מארז מזח | כשר', image: 'I9', url: 'u9', stockStatus: 'instock' }, { id: 2, name: 'אחר', image: 'B', url: 'u2', stockStatus: 'instock' }] }; };
   const orig = db.collection.bind(db); db.collection = n => n === 'products' ? products2 : orig(n);
   const texts = [];
   const scanner = createBottleScan({ getDb: async () => db, key: () => 'k', embed: async () => vec(0), embedText: async t => { texts.push(t); return [0.1]; },
-    check: async () => ({ bottleVisible: true, label: 'VALE D. MARIA', matches: [{ id: '2', confidence: 0.7 }], found: null, identified: { type: 'red', description: 'יין אדום מפורטוגל, דורו' } }) });
+    check: async () => ({ bottleVisible: true, label: 'VALE D. MARIA', matches: [{ id: '3', confidence: 0.75 }, { id: '2', confidence: 0.7 }], found: null, identified: { type: 'red', description: 'יין אדום מפורטוגל, דורו' } }) });
   const r = res();
   await scanner.handler({ store: { dbName: 'manoVino' }, body: { image: PNG, visitor_id: 'vis_s' } }, r);
   assert.equal(r.body.found, null);
+  assert.equal(r.body.outcome, 'not_carried');
+  // The sold-out lookalike (3) is never offered as an option.
   assert.deepEqual(r.body.similar.map(p => p.id), ['2', '7', '1']);
   assert.deepEqual(texts, ['יין אדום מפורטוגל, דורו']);
   assert.equal(pipeline[0].$vectorSearch.filter.stockStatus, 'instock');
 });
 
 test('a label that names another wine stops the page from opening; the bottle still heads the similar list', async () => {
-  const products = [{ id: 94211, name: 'אולדה וולה ד. מריה "וינחס דו סבור" יין אדום', image: 'A', url: 'u1' }];
+  const products = [{ id: 94211, name: 'אולדה וולה ד. מריה "וינחס דו סבור" יין אדום', image: 'A', url: 'u1', stockStatus: 'instock' }];
   const db = fakeDb({ products, images: [{ image: 'A', vector: vec(0), thumb: Buffer.from('a') }] });
   const asked = [];
   const make = verdict => createBottleScan({ getDb: async () => db, key: () => 'k', embed: async () => vec(0),
@@ -152,4 +155,24 @@ test('a label that names another wine stops the page from opening; the bottle st
   assert.deepEqual(asked[0], ['VALE D. MARIA DOURO SUPERIOR', products[0].name]);
   assert.equal((await make('same').scan({ mime: 'image/png', data: 'x' })).found.id, '94211');
   assert.equal((await make('unknown').scan({ mime: 'image/png', data: 'x' })).found.id, '94211');
+});
+
+test('three outcomes: in stock → one more like it; sold out → in-stock options like it; never itself or sold out', async () => {
+  const products = [{ id: 10, name: 'במלאי', image: 'A', url: 'u10', stockStatus: 'instock', embedding: [1, 0] }, { id: 11, name: 'אזל', image: 'B', url: 'u11', stockStatus: 'outofstock', embedding: [0, 1] }];
+  const db = fakeDb({ products, images: [{ image: 'A', vector: vec(0), thumb: Buffer.from('a') }, { image: 'B', vector: vec(1), thumb: Buffer.from('b') }] });
+  const col = db.collection('products'), orig = db.collection.bind(db);
+  const queries = [];
+  col.aggregate = p => { queries.push(p[0].$vectorSearch); return { toArray: async () => [{ id: 10, name: 'במלאי', image: 'A', url: 'u10', stockStatus: 'instock' }, { id: 20, name: 'דומה 1', image: 'X', url: 'u20', stockStatus: 'instock' }, { id: 21, name: 'מארז דומה', image: 'Y', url: 'u21', stockStatus: 'instock' }, { id: 22, name: 'דומה 2', image: 'Z', url: 'u22', stockStatus: 'instock' }, { id: 23, name: 'דומה 3', image: 'W', url: 'u23', stockStatus: 'instock' }] }; };
+  db.collection = n => n === 'products' ? col : orig(n);
+  const make = id => createBottleScan({ getDb: async () => db, key: () => 'k', embed: async () => vec(0), nameCheck: async () => 'same',
+    check: async () => ({ bottleVisible: true, label: 'x', matches: [{ id, confidence: 0.97 }], found: id, identified: { type: 'red', description: 'd' } }) });
+  const inStock = await make('10').scan({ mime: 'image/png', data: 'x' });
+  assert.equal(inStock.outcome, 'in_stock');
+  assert.deepEqual(inStock.similar.map(p => p.id), ['20']);
+  assert.deepEqual(queries[0].queryVector, [1, 0]);
+  assert.equal(queries[0].filter.stockStatus, 'instock');
+  const soldOut = await make('11').scan({ mime: 'image/png', data: 'x' });
+  assert.equal(soldOut.outcome, 'sold_out');
+  assert.equal(soldOut.found.inStock, false);
+  assert.deepEqual(soldOut.similar.map(p => p.id), ['10', '20', '22', '23']);
 });

@@ -1,4 +1,4 @@
-// Builds manoVino.bottle_images for the bottle scan (bottle-scan.mjs): one row per catalog photo of an in-stock product,
+// Builds manoVino.bottle_images for the bottle scan (bottle-scan.mjs): one row per catalog photo of a product the site shows,
 // with a gemini-embedding-2 vector and a small JPEG copy (longest side 768 px) that the scan shows the model.
 // Run on a Mac (the copy is made with `sips`):
 //   node tenants/manovino/bottle-index.mjs              only photos that have no row yet
@@ -32,7 +32,8 @@ const client = await MongoClient.connect(process.env.MONGODB_URI);
 const db = client.db('manoVino');
 const rows = db.collection('bottle_images');
 await rows.createIndex({ image: 1 }, { unique: true });
-const products = await db.collection('products').find({ stockStatus: 'instock', image: { $type: 'string', $ne: '' } }, { projection: { image: 1 } }).toArray();
+// Every bottle the site shows, sold out too (a sold-out bottle gets its own answer: notify me + options like it).
+const products = await db.collection('products').find({ hidden: { $ne: true }, image: { $type: 'string', $ne: '' }, url: { $type: 'string', $not: /\/shop\/inactive\//i } }, { projection: { image: 1 } }).toArray();
 const images = [...new Set(products.map(p => p.image))];
 const have = new Set(refresh ? [] : (await rows.find({ image: { $in: images }, model: EMBED_MODEL, thumb: { $exists: true } }, { projection: { image: 1 } }).toArray()).map(r => r.image));
 const queue = images.filter(u => !have.has(u));
