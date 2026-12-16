@@ -3243,6 +3243,9 @@ app.use((req, res, next) => {
       req.path === '/demo-concierge' ||
       req.path === '/demo/stores' ||
       req.path === '/site-config' || // 🔧 Allow /site-config to handle its own auth
+      // Page-view beacons (navigator.sendBeacon) cannot send headers: the key is in the body and
+      // mountVisitorProfiles checks it itself (write-only, always 204).
+      req.path === '/profile/beacon' ||
       req.path.startsWith('/cdn/')) { // public logo + powered-by script
     return next();
   }
