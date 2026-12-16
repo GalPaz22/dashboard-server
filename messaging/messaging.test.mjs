@@ -10,6 +10,7 @@ import { registerMessagingRoutes } from "./index.mjs";
 
 // ---- just enough of MongoDB ----
 const same = (a, b) => (a instanceof ObjectId || b instanceof ObjectId ? String(a) === String(b) : a === b || (a instanceof Date && +a === +b));
+const ord = (v) => (v instanceof ObjectId ? String(v) : v instanceof Date ? +v : v);
 const get = (doc, path) => path.split(".").reduce((d, k) => (d == null ? d : d[k]), doc);
 const matches = (doc, filter = {}) => Object.entries(filter).every(([key, want]) => {
   if (key === "$or") return want.some((f) => matches(doc, f));
@@ -19,7 +20,10 @@ const matches = (doc, filter = {}) => Object.entries(filter).every(([key, want])
       if (op === "$in") return value.some((v) => same(have, v));
       if (op === "$ne") return value === null ? have != null : !same(have, value);
       if (op === "$type") return value === "string" ? typeof have === "string" : typeof have === value;
-      if (op === "$gte") return have != null && have >= value;
+      if (op === "$gte") return have != null && ord(have) >= ord(value);
+      if (op === "$gt") return have != null && ord(have) > ord(value);
+      if (op === "$lte") return have != null && ord(have) <= ord(value);
+      if (op === "$lt") return have != null && ord(have) < ord(value);
       if (op === "$exists") return (have !== undefined) === value;
       throw new Error("unsupported " + op);
     });
@@ -41,7 +45,7 @@ function fakeDb(seed = {}) {
     return {
       find(filter) {
         let out = rows.filter((r) => matches(r, filter));
-        const cursor = { sort: () => cursor, limit(n) { out = out.slice(0, n); return cursor; }, toArray: async () => out.map((r) => clone(r)) };
+        const cursor = { sort(spec) { const [[k, dir]] = Object.entries(spec); out = [...out].sort((a, b) => (ord(get(a, k)) > ord(get(b, k)) ? dir : -dir)); return cursor; }, limit(n) { out = out.slice(0, n); return cursor; }, toArray: async () => out.map((r) => clone(r)) };
         return cursor;
       },
       findOne: async (filter) => { const r = rows.find((x) => matches(x, filter)); return r ? clone(r) : null; },
@@ -309,12 +313,12 @@ test("an order after the message counts as recovered", async () => {
 // ---- public pages ----
 function fakeApp() {
   const routes = {};
-  const app = { get: (p, ...h) => { routes["GET " + p] = h; }, post: (p, ...h) => { routes["POST " + p] = h; } };
-  const call = async (method, path, params, body) => {
+  const app = { get: (p, ...h) => { routes["GET " + p] = h; }, post: (p, ...h) => { routes["POST " + p] = h; }, put: (p, ...h) => { routes["PUT " + p] = h; } };
+  const call = async (method, path, params, body, { headers = {}, query = {} } = {}) => {
     const handlers = routes[`${method} ${path}`];
     const res = { headers: {}, statusCode: 200, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.statusCode = c; return this; },
-      send(b) { this.body = b; return this; }, end() { return this; }, redirect(c, u) { this.statusCode = c; this.location = u; return this; } };
-    const req = { params, body, method };
+      send(b) { this.body = b; return this; }, json(b) { this.body = b; return this; }, end() { return this; }, redirect(c, u) { this.statusCode = c; this.location = u; return this; } };
+    const req = { params, body, method, query, get: (k) => headers[k] ?? headers[k.toLowerCase()] };
     for (const h of handlers) await new Promise((resolve) => { const r = h(req, res, resolve); if (r?.then) r.then(resolve); else if (h.length < 3) resolve(); });
     return res;
   };
@@ -425,7 +429,7 @@ test("Beautics live: checkout consent is recorded with its evidence, the cart li
 
   // The link: /m/c/<store>/<message> → home with smx_cart of Woo ids (variation 501, not the parent).
   const routes = {};
-  const app = { get: (path, fn) => { routes["GET " + path] = fn; }, post: () => {} };
+  const app = { get: (path, fn) => { routes["GET " + path] = fn; }, post: () => {}, put: () => {} };
   registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: BT, MESSAGING_SECRET: SECRET } });
   let location;
   await routes["GET /m/c/:store/:id"]({ params: { store: BT, id: String(message._id) } },
@@ -496,4 +500,248 @@ test("Import: e-mail consent from the list, SMS only when its column says so, un
   assert.equal(byEmail("gone@example.com").consent.email.status, "revoked");
   assert.equal(byEmail("late@example.com").consent.email.status, "revoked", "unsubscribers file wins over the list");
   assert.ok(!mayMarket(byEmail("late@example.com"), "email"));
+});
+
+// ---- campaigns ----
+import { CAMPAIGNS, cleanCampaign, resolveAudience, runCampaigns, campaignStats, CAMPAIGN_RULES } from "./campaigns.mjs";
+import { adSubject, campaignSms } from "./templates.mjs";
+
+const quiet = { log() {}, error() {} };
+const noSleep = async () => {};
+async function listShop() {
+  const db = fakeDb({ products, checkout_events: [] });
+  const add = (email, phone, consent, extra = {}) => upsertContact(db, { email, phone, first_name: "x" }, { consent, source: "flashy-import", now: at(-10000) })
+    .then(async (c) => { if (extra.suppressed) await db.collection("marketing_contacts").updateOne({ _id: c._id }, { $set: { "suppressed.email": { reason: "bounce" } } }); return c; });
+  const people = {
+    a: await add("a@example.com", "0501111111", { email: true, sms: true }),
+    b: await add("b@example.com", null, { email: true }),
+    c: await add("c@example.com", null, { email: true }, { suppressed: true }),
+    d: await add(null, "0502222222", { sms: true }),
+    e: await add("e@example.com", null, { email: true }),
+  };
+  await revoke(db, people.e._id, ["email"]);
+  return { db, people };
+}
+const newsletter = (extra = {}) => ({
+  _id: new ObjectId(), name: "חנוכה", channel: "email", subject: "מבצע חנוכה", preheader: "רק השבוע", status: "scheduled", send_at: at(-5),
+  audience: { type: "all" }, utm_campaign: "hanukkah",
+  blocks: [{ type: "heading", text: "מבצע חנוכה" }, { type: "text", text: "שורה ראשונה\n\nשורה שנייה" },
+    { type: "products", title: "מומלצים", ids: ["48318", "99"] }, { type: "button", text: "לכל המבצעים", url: "https://www.manovino.co.il/sale" }],
+  ...extra,
+});
+const sendCampaigns = (db, s, minutes, extra = {}) => runCampaigns(db, { store, senders: s, secret: SECRET, baseUrl: BASE, live: true, now: at(minutes),
+  sleep: noSleep, log: quiet, ...extra });
+
+test("campaign fields: links must be web addresses, unknown blocks refused, 'פרסומת' always opens the subject", () => {
+  assert.throws(() => cleanCampaign({ blocks: [{ type: "button", text: "x", url: "javascript:alert(1)" }] }), /url must be an http/);
+  assert.throws(() => cleanCampaign({ blocks: [{ type: "video" }] }), /unknown type/);
+  assert.throws(() => cleanCampaign({ audience: { type: "contacts", contact_ids: ["nope"] } }), /contact ids/);
+  assert.deepEqual(cleanCampaign({ name: " a ", channel: "sms" }), { name: "a", channel: "sms" });
+  assert.equal(adSubject("מבצע"), "פרסומת: מבצע");
+  assert.equal(adSubject("פרסומת: מבצע"), "פרסומת: מבצע");
+});
+
+test("a newsletter goes once to everyone with e-mail consent, at the rate, with tracked links and their own way out", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  const s = senders();
+  let sleeps = 0;
+  const result = await sendCampaigns(db, s, 0, { rules: { ...CAMPAIGN_RULES, rate: { email: 1, sms: 1 } }, sleep: async () => { sleeps++; } });
+  assert.equal(result.started, 1);
+  assert.equal(result.finished, 1);
+  assert.deepEqual(s.email.sent.map((m) => m.to).sort(), ["a@example.com", "b@example.com"]); // c suppressed, d no e-mail, e revoked
+  assert.equal(sleeps, 1); // one a second: two messages, one wait between
+  const campaign = db.data[CAMPAIGNS][0];
+  assert.equal(campaign.status, "sent");
+  assert.deepEqual(campaign.frozen.products.map((p) => p.product_id), ["48318"]); // sold out left out
+  assert.deepEqual(campaign.frozen.links, ["https://www.manovino.co.il/shop/wines/italy/?ItemID=48318", "https://www.manovino.co.il/sale", "https://www.manovino.co.il"]);
+  const mail = s.email.sent[0];
+  assert.equal(mail.subject, "פרסומת: מבצע חנוכה");
+  assert.match(mail.html, /\/m\/l\/manoVino\/[0-9a-f]{24}\/2"/);
+  assert.match(mail.html, /רק השבוע/);
+  assert.match(mail.html, /שדרות דוגמה 1/);
+  assert.match(mail.html, /שתייה מופרזת/); // the store's legal line
+  assert.doesNotMatch(mail.html, /יין שאזל/);
+  assert.match(mail.unsubscribeUrl, /^https:\/\/api\.example\.com\/m\/u\/manoVino\/[0-9a-f]{24}e[\w-]{12}\?m=[0-9a-f]{24}$/);
+  // Run again: nobody gets it twice.
+  await sendCampaigns(db, s, 5);
+  assert.equal(s.email.sent.length, 2);
+});
+
+test("two instances on the same campaign: one holds the lease, each contact gets one message", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  const s = senders();
+  await Promise.all([sendCampaigns(db, s, 0, { owner: "one" }), sendCampaigns(db, s, 0, { owner: "two" })]);
+  assert.equal(s.email.sent.length, 2);
+  assert.equal(db.data[MESSAGES].length, 2);
+});
+
+test("a resumed campaign skips who already has it, even with no progress saved", async () => {
+  const { db, people } = await listShop();
+  const c = newsletter({ status: "sending", frozen: { products: [], links: [] }, progress: { last_id: null, round: 0 }, lease: null });
+  db.data[CAMPAIGNS] = [c];
+  db.data[MESSAGES] = [{ _id: new ObjectId(), flow: "campaign", campaign_id: c._id, contact_id: people.a._id, status: "sending", claim_key: `campaign:${c._id}:${people.a._id}:0` }];
+  const s = senders();
+  await sendCampaigns(db, s, 0);
+  assert.deepEqual(s.email.sent.map((m) => m.to), ["b@example.com"]);
+  assert.equal(db.data[CAMPAIGNS][0].progress.alreadySent, 1);
+});
+
+test("quiet hours hold a campaign that is sending; it goes on in the morning", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter({ send_at: at(12 * 60) })];
+  const s = senders();
+  await sendCampaigns(db, s, 13 * 60); // 23:00 in Israel
+  assert.equal(db.data[CAMPAIGNS][0].status, "sending");
+  assert.equal(s.email.sent.length, 0);
+  await sendCampaigns(db, s, 23 * 60); // 09:00 the next day (lease long expired)
+  assert.equal(db.data[CAMPAIGNS][0].status, "sent");
+  assert.equal(s.email.sent.length, 2);
+});
+
+test("a failure that may pass is retried in another round; a permanent one is not", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  const tries = {};
+  const email = async (m) => {
+    tries[m.to] = (tries[m.to] || 0) + 1;
+    if (m.to === "a@example.com" && tries[m.to] === 1) return { ok: false, permanent: false, error: "SES 429" };
+    if (m.to === "b@example.com") return { ok: false, permanent: true, error: "SES 400" };
+    return { ok: true, id: "x" };
+  };
+  await sendCampaigns(db, { email, sms: logSender("sms") }, 0);
+  assert.deepEqual(tries, { "a@example.com": 2, "b@example.com": 1 });
+  assert.equal(db.data[CAMPAIGNS][0].status, "sent");
+  const stats = await campaignStats(db, db.data[CAMPAIGNS][0]._id);
+  assert.equal(stats.sent, 1);
+  assert.equal(stats.failed, 1);
+});
+
+test("cancelling stops a campaign between batches", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  const s = senders();
+  const email = async (m) => { db.data[CAMPAIGNS][0].status = "cancelled"; return s.email(m); };
+  await sendCampaigns(db, { email, sms: s.sms }, 0, { rules: { ...CAMPAIGN_RULES, batchSize: 1 } });
+  assert.equal(s.email.sent.length, 1);
+  assert.equal(db.data[CAMPAIGNS][0].status, "cancelled");
+});
+
+test("dry run writes nothing and counts who would get each due campaign", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter(), newsletter({ send_at: at(60) })];
+  const s = senders();
+  const result = await runCampaigns(db, { store, senders: s, secret: SECRET, baseUrl: BASE, live: false, now: at(0) });
+  assert.equal(result.due, 1);
+  assert.deepEqual(result.wouldSend.map(({ campaign, ...w }) => w), [{ name: "חנוכה", channel: "email", contacts: 3, eligible: 2, noConsent: 0, suppressed: 1, alreadySent: 0 }]);
+  assert.equal(s.email.sent.length, 0);
+  assert.equal(db.data[MESSAGES]?.length ?? 0, 0);
+  assert.equal(db.data[CAMPAIGNS][0].status, "scheduled");
+});
+
+test("a segment: contact ids and e-mails matched to contacts; still only those with consent", async () => {
+  const { db, people } = await listShop();
+  const { audience, unmatched } = await resolveAudience(db, { type: "contacts", contact_ids: [String(people.b._id)], emails: ["A@Example.com", "e@example.com", "nobody@example.com"], label: "VIP" });
+  assert.equal(unmatched, 1);
+  assert.equal(audience.contact_ids.length, 3);
+  db.data[CAMPAIGNS] = [newsletter({ audience })];
+  const s = senders();
+  await sendCampaigns(db, s, 0);
+  assert.deepEqual(s.email.sent.map((m) => m.to).sort(), ["a@example.com", "b@example.com"]); // e unsubscribed
+});
+
+test("SMS newsletter: 'פרסומת' and the store first, tracked link, removal link; never on Shabbat", async () => {
+  const { db } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter({ channel: "sms", sms_text: "פרסומת: 20% הנחה על כל היינות האדומים {link}", sms_url: "https://www.manovino.co.il/red", send_at: at(0) })];
+  const s = senders();
+  const friday = (+new Date("2026-12-18T13:00:00Z") - +START) / 60e3; // Friday 15:00 in Israel
+  await sendCampaigns(db, s, friday);
+  assert.equal(s.sms.sent.length, 0);
+  await sendCampaigns(db, s, friday + 3 * 24 * 60 - 3 * 60); // Monday 12:00
+  assert.deepEqual(s.sms.sent.map((m) => m.to).sort(), ["0501111111", "0502222222"]);
+  assert.match(s.sms.sent[0].text, /^פרסומת: מנו וינו: 20% הנחה על כל היינות האדומים https:\/\/api\.example\.com\/m\/l\/manoVino\/[0-9a-f]{24}\/0\nלהסרה: https:\/\/api\.example\.com\/m\/u\/manoVino\/[0-9a-f]{24}s/);
+  assert.equal(s.sms.sent[0].source, "ManoVino");
+  assert.equal(campaignSms({ store, campaign: { sms_text: "מבצע {link}" }, unsubscribeUrl: "U" }), "פרסומת: מנו וינו: מבצע\nלהסרה: U");
+});
+
+test("campaign counts: clicks through the tracked link, unsubscribes from its link, orders within 7 days", async () => {
+  const { db, people } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  const s = senders();
+  await sendCampaigns(db, s, 0);
+  db.data[MESSAGES].forEach((m) => { m.dry = false; }); // as if SES had sent them
+  const { app, call } = fakeApp();
+  registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: "manoVino", MESSAGING_SECRET: SECRET }, log: quiet, now: () => at(30) });
+  const toA = db.data[MESSAGES].find((m) => String(m.contact_id) === String(people.a._id));
+  const click = await call("GET", "/m/l/:store/:id/:n", { store: "manoVino", id: String(toA._id), n: "1" });
+  assert.equal(click.statusCode, 302);
+  const url = new URL(click.location);
+  assert.equal(url.origin + url.pathname, "https://www.manovino.co.il/sale");
+  assert.equal(url.searchParams.get("utm_campaign"), "hanukkah");
+  assert.equal(url.searchParams.get("smx_m"), String(toA._id));
+  assert.equal(new URL((await call("GET", "/m/l/:store/:id/:n", { store: "manoVino", id: String(toA._id), n: "9" })).location).href, "https://www.manovino.co.il/");
+  const toB = db.data[MESSAGES].find((m) => String(m.contact_id) === String(people.b._id));
+  const token = unsubscribeToken(SECRET, people.b._id, "email");
+  await call("POST", "/m/u/:store/:token", { store: "manoVino", token }, {}, { query: { m: String(toB._id) } });
+  db.data.checkout_events.push(
+    { _id: new ObjectId(), event_type: "checkout_completed", timestamp: iso(120), total: 300, customer: { email: "A@example.com" } },
+    { _id: new ObjectId(), event_type: "checkout_completed", timestamp: iso(8 * 24 * 60), total: 999, customer: { email: "a@example.com" } },
+    { _id: new ObjectId(), event_type: "checkout_completed", timestamp: iso(60), total: 50, customer: { phone: "0502222222" } });
+  const stats = await campaignStats(db, db.data[CAMPAIGNS][0]._id);
+  assert.deepEqual(stats, { recipients: 2, sent: 2, failed: 0, unknown: 0, dry: 0, clicks: 2, clickers: 1, unsubscribes: 1,
+    orders: 1, revenue: 300, ordersAfterClick: 1, revenueAfterClick: 300, skipped: { noConsent: 0, suppressed: 1 } });
+});
+
+test("campaigns admin API: hidden without the token; create, preview, test, schedule, edit refused once scheduled, cancel", async () => {
+  const { db, people } = await listShop();
+  const { app, call } = fakeApp();
+  const testSender = senders();
+  registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: "manoVino", MESSAGING_SECRET: SECRET, SEMANTIX_ADMIN_TOKEN: "adm" },
+    log: quiet, senders: () => testSender });
+  const auth = { headers: { "X-Semantix-Admin": "adm" } };
+  assert.equal((await call("GET", "/m/admin/:store/campaigns", { store: "manoVino" })).statusCode, 404);
+  assert.equal((await call("GET", "/m/admin/:store/campaigns", { store: "manoVino" }, null, { headers: { "X-Semantix-Admin": "nope" } })).statusCode, 404);
+  assert.equal((await call("GET", "/m/admin/:store/campaigns", { store: "garmin" }, null, auth)).statusCode, 404);
+
+  const bad = await call("POST", "/m/admin/:store/campaigns", { store: "manoVino" }, { blocks: [{ type: "button", url: "ftp://x" }] }, auth);
+  assert.equal(bad.statusCode, 400);
+  const created = await call("POST", "/m/admin/:store/campaigns", { store: "manoVino" }, { name: "חנוכה", subject: "מבצע",
+    audience: { type: "contacts", emails: ["a@example.com", "zz@example.com"] } }, auth);
+  assert.equal(created.statusCode, 201);
+  assert.equal(created.body.unmatched, 1);
+  assert.deepEqual(created.body.campaign.audience.contact_ids, [String(people.a._id)]);
+  const id = String(created.body.campaign._id);
+  assert.equal(created.body.campaign.utm_campaign, `campaign-${id}`);
+
+  const early = await call("POST", "/m/admin/:store/campaigns/:id/schedule", { store: "manoVino", id }, {}, auth);
+  assert.equal(early.statusCode, 400);
+  assert.deepEqual(early.body.missing, ["blocks"]);
+  const edited = await call("PUT", "/m/admin/:store/campaigns/:id", { store: "manoVino", id }, { audience: { type: "all" },
+    blocks: [{ type: "text", text: "שלום" }, { type: "products", ids: ["48318", "404"] }] }, auth);
+  assert.equal(edited.statusCode, 200);
+  assert.deepEqual(edited.body.campaign.audience, { type: "all" });
+
+  const preview = await call("GET", "/m/admin/:store/campaigns/:id/preview", { store: "manoVino", id }, null, auth);
+  assert.equal(preview.body.counts.eligible, 2);
+  assert.deepEqual(preview.body.missingProducts, ["404"]);
+  assert.match(preview.body.html, /פסקווא Zin/);
+
+  const tested = await call("POST", "/m/admin/:store/campaigns/:id/test", { store: "manoVino", id }, { to: "me@example.com" }, auth);
+  assert.equal(tested.body.ok, true);
+  assert.equal(tested.body.subject, "[בדיקה] פרסומת: מבצע");
+  assert.equal(testSender.email.sent[0].to, "me@example.com");
+  assert.equal((await call("POST", "/m/admin/:store/campaigns/:id/test", { store: "manoVino", id }, { to: "not an address" }, auth)).statusCode, 400);
+
+  const scheduled = await call("POST", "/m/admin/:store/campaigns/:id/schedule", { store: "manoVino", id }, { send_at: iso(60) }, auth);
+  assert.equal(scheduled.body.campaign.status, "scheduled");
+  assert.equal(scheduled.body.live, false);
+  assert.equal((await call("PUT", "/m/admin/:store/campaigns/:id", { store: "manoVino", id }, { subject: "x" }, auth)).statusCode, 409);
+  const shown = await call("GET", "/m/admin/:store/campaigns/:id", { store: "manoVino", id }, null, auth);
+  assert.equal(shown.body.stats.recipients, 0); // the test message is not counted
+  assert.equal(shown.body.campaign.frozen, undefined);
+  assert.equal((await call("POST", "/m/admin/:store/campaigns/:id/cancel", { store: "manoVino", id }, {}, auth)).body.campaign.status, "cancelled");
+  assert.equal((await call("POST", "/m/admin/:store/campaigns/:id/unschedule", { store: "manoVino", id }, {}, auth)).statusCode, 409);
+  const listed = await call("GET", "/m/admin/:store/campaigns", { store: "manoVino" }, null, auth);
+  assert.equal(listed.body.campaigns.length, 1);
 });

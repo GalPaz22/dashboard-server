@@ -5,9 +5,13 @@
 //   MESSAGING_LIVE         of those, the ones that really send (also needs the store's profile complete)
 //   MESSAGING_SECRET       signs unsubscribe links (required)
 //   MESSAGING_BASE_URL     public address of this server, e.g. https://api.semantix-ai.com
+//   MESSAGING_TEST_SENDS   stores whose campaign test messages really go out while the store is still in dry run
+//   SEMANTIX_ADMIN_TOKEN   the campaigns admin API (campaigns.mjs) answers only requests carrying it in X-Semantix-Admin
+//   MESSAGING_EMAIL_RATE / MESSAGING_SMS_RATE   campaign messages per second (default 14 / 5)
 //   SES_*, MESSAGING_EMAIL_FROM, SMS_PROVIDER ("flashy" | "019"), FLASHY_API_KEY or SMS019_USERNAME + SMS019_TOKEN; each store sends under its own smsSource
 import { ObjectId } from "mongodb";
 import { runAbandonedCart, MESSAGES } from "./abandoned-cart.mjs";
+import { CAMPAIGN_RULES, registerCampaignRoutes, runCampaigns } from "./campaigns.mjs";
 import { CONTACTS, readUnsubscribeToken, revoke } from "./consent.mjs";
 import { sendersFromEnv } from "./providers.mjs";
 import { storeProfile } from "./stores.mjs";
@@ -15,11 +19,23 @@ import { trackedUrl } from "./templates.mjs";
 
 const list = (value) => String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
 
+/** Whether a store really sends: listed in MESSAGING_LIVE and nothing the law or the links need is missing. */
+export function liveState(env, name, store, log = null) {
+  if (!list(env.MESSAGING_LIVE).includes(name) || !store) return false;
+  const missing = [...store.missing, ...(!env.MESSAGING_SECRET ? ["MESSAGING_SECRET"] : []), ...(!env.MESSAGING_BASE_URL ? ["MESSAGING_BASE_URL"] : [])];
+  if (missing.length) { log?.error(`[MESSAGING] ${name}: not sending, missing ${missing.join(", ")}`); return false; }
+  return true;
+}
+
+export function campaignRules(env) {
+  return { ...CAMPAIGN_RULES, rate: { email: Number(env.MESSAGING_EMAIL_RATE) || CAMPAIGN_RULES.rate.email, sms: Number(env.MESSAGING_SMS_RATE) || CAMPAIGN_RULES.rate.sms } };
+}
+
 export function startMessaging({ env = process.env, getDb, productsCollection = async () => "products",
-  intervalMs = 10 * 60e3, firstDelayMs = 3 * 60e3, log = console } = {}) {
+  intervalMs = 10 * 60e3, firstDelayMs = 3 * 60e3, campaignIntervalMs = 60e3, log = console } = {}) {
   const stores = list(env.MESSAGING_STORES);
   if (!stores.length) return null;
-  const liveStores = new Set(list(env.MESSAGING_LIVE));
+  const stopCampaigns = startCampaigns({ env, getDb, productsCollection, intervalMs: campaignIntervalMs, log });
   let timer, stopped = false;
   const later = (ms) => { if (!stopped) { timer = setTimeout(pass, ms); timer.unref?.(); } };
   async function pass() {
@@ -27,11 +43,7 @@ export function startMessaging({ env = process.env, getDb, productsCollection = 
       try {
         const store = storeProfile(name);
         if (!store) { log.error(`[MESSAGING] ${name}: no store profile`); continue; }
-        let live = liveStores.has(name);
-        if (live && (!store.readyForLive || !env.MESSAGING_SECRET || !env.MESSAGING_BASE_URL)) {
-          log.error(`[MESSAGING] ${name}: not sending, missing ${[...store.missing, ...(!env.MESSAGING_SECRET ? ["MESSAGING_SECRET"] : []), ...(!env.MESSAGING_BASE_URL ? ["MESSAGING_BASE_URL"] : [])].join(", ")}`);
-          live = false;
-        }
+        const live = liveState(env, name, store, log);
         const result = await runAbandonedCart(await getDb(name), {
           store, live, senders: sendersFromEnv(env, { live, log }), secret: env.MESSAGING_SECRET || "dry-run",
           baseUrl: env.MESSAGING_BASE_URL || "https://api.semantix-ai.com", productsCollection: await productsCollection(name), log,
@@ -45,6 +57,43 @@ export function startMessaging({ env = process.env, getDb, productsCollection = 
     later(intervalMs);
   }
   later(firstDelayMs);
+  return () => { stopped = true; clearTimeout(timer); stopCampaigns(); };
+}
+
+/**
+ * Campaigns on their own, shorter timer: a due newsletter starts within a minute, and a pass keeps sending (at the
+ * channel's rate) until the campaign is done or the quiet hours begin. Passes never overlap in one instance; the
+ * campaign lease keeps the other instance off a campaign this one is sending.
+ */
+export function startCampaigns({ env = process.env, getDb, productsCollection = async () => "products", intervalMs = 60e3, log = console } = {}) {
+  const stores = list(env.MESSAGING_STORES);
+  const rules = campaignRules(env);
+  const reported = new Set(); // dry run: each due campaign is reported once per process
+  let timer, stopped = false;
+  const later = () => { if (!stopped) { timer = setTimeout(pass, intervalMs); timer.unref?.(); } };
+  async function pass() {
+    for (const name of stores) {
+      if (stopped) break;
+      try {
+        const store = storeProfile(name);
+        if (!store) continue;
+        const live = liveState(env, name, store);
+        const result = await runCampaigns(await getDb(name), { store, live, rules, log, shouldStop: () => stopped,
+          senders: sendersFromEnv(env, { live, log }), secret: env.MESSAGING_SECRET || "dry-run",
+          baseUrl: env.MESSAGING_BASE_URL || "https://api.semantix-ai.com", productsCollection: await productsCollection(name) });
+        for (const w of result.wouldSend) {
+          if (reported.has(w.campaign)) continue;
+          reported.add(w.campaign);
+          log.log(`[MESSAGING] ${name} campaign ${w.campaign} due (dry run, nothing sent): ${JSON.stringify(w)}`);
+        }
+        if (result.worked) log.log(`[MESSAGING] ${name} campaigns: ${JSON.stringify({ ...result, wouldSend: undefined })}`);
+      } catch (error) {
+        log.error(`[MESSAGING] ${name} campaigns: ${error.message}`);
+      }
+    }
+    later();
+  }
+  later();
   return () => { stopped = true; clearTimeout(timer); };
 }
 
@@ -54,10 +103,18 @@ const page = (store, body) => `<!DOCTYPE html><html lang="he" dir="rtl"><head><m
 h1{font-size:22px;margin:0 0 12px;color:${store?.color || "#222"}}p{line-height:1.6}button{background:${store?.color || "#222"};color:#fff;border:0;border-radius:6px;font-size:17px;padding:12px 28px;cursor:pointer}
 label{display:block;margin:12px 0 20px;font-size:15px}a{color:${store?.colorDark || "#222"}}</style></head><body><main>${body}</main></body></html>`;
 
-/** Public routes: GET /m/c/:store/:id (cart link), GET+POST /m/u/:store/:token (unsubscribe). */
-export function registerMessagingRoutes(app, { getDb, formParser = (req, res, next) => next(), env = process.env, log = console }) {
+/**
+ * Public routes: GET /m/c/:store/:id (cart link), GET+POST /m/u/:store/:token (unsubscribe), GET /m/l/:store/:id/:n
+ * (campaign link); and the campaigns admin API under /m/admin/:store/ (campaigns.mjs; X-Semantix-Admin only).
+ */
+export function registerMessagingRoutes(app, { getDb, formParser = (req, res, next) => next(), env = process.env, log = console,
+  productsCollection = async () => "products", senders = null, now = undefined }) {
   const allowed = new Set(list(env.MESSAGING_STORES));
   const known = (name) => allowed.has(name) && storeProfile(name);
+  const testSends = new Set(list(env.MESSAGING_TEST_SENDS));
+  registerCampaignRoutes(app, { getDb, env, log, productsCollection, known, now, isLive: (name) => liveState(env, name, storeProfile(name)),
+    // Test messages go out for real in a live store, or one listed in MESSAGING_TEST_SENDS; otherwise they are only logged.
+    senders: senders || ((store) => sendersFromEnv(env, { live: liveState(env, store.dbName, store) || testSends.has(store.dbName), log })) });
 
   app.get("/m/c/:store/:id", async (req, res) => {
     const store = known(req.params.store);
@@ -99,7 +156,9 @@ export function registerMessagingRoutes(app, { getDb, formParser = (req, res, ne
     }
     // A one-click request from a mail client (List-Unsubscribe-Post) carries no checkbox: that channel only.
     const all = String(req.body?.all ?? "") === "1";
-    await revoke(db, token.contactId, all ? ["email", "sms"] : [token.channel], { source: all ? "page" : "link" });
+    // ?m= names the campaign message whose link this was, for the campaign's unsubscribe count.
+    const messageId = /^[0-9a-f]{24}$/.test(String(req.query?.m ?? "")) ? req.query.m : null;
+    await revoke(db, token.contactId, all ? ["email", "sms"] : [token.channel], { source: all ? "page" : "link", messageId });
     log.log(`[MESSAGING] ${store.dbName}: unsubscribe ${all ? "email+sms" : token.channel}`);
     res.set("Cache-Control", "no-store").send(page(store, `<h1>הוסרת מרשימת התפוצה</h1>
 <p>לא נשלח אליך יותר ${all ? "דיוור" : channelName} מ${store.name}.</p><p><a href="${store.site}">חזרה לאתר</a></p>`));

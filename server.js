@@ -3222,8 +3222,11 @@ app.get("/cdn/semantix-powered-by.js", (req, res) => {
   );
 });
 
-// Store messaging pages a shopper opens from an e-mail or SMS (cart link, unsubscribe): public, before authentication.
-registerMessagingRoutes(app, { getDb: async name => (await getMongoClient()).db(name), formParser: express.urlencoded({ extended: false, limit: '4kb' }) });
+// Store messaging pages a shopper opens from an e-mail or SMS (cart link, unsubscribe, campaign links): public, before
+// authentication. The campaigns admin API (/m/admin/...) checks SEMANTIX_ADMIN_TOKEN itself.
+registerMessagingRoutes(app, { getDb: async name => (await getMongoClient()).db(name), formParser: express.urlencoded({ extended: false, limit: '4kb' }),
+  productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
+    .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products' });
 
 // Apply authentication to all routes except test endpoints, health, cache management, and webhooks
 app.use((req, res, next) => {

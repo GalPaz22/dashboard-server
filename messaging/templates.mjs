@@ -96,3 +96,108 @@ export function abandonedCartSms({ store, firstName, items, cartUrl, unsubscribe
   const hello = firstName ? `${firstName}, ` : "";
   return `פרסומת: ${hello}${what} עוד מחכים לך בעגלה ב${store.name}. להשלמת ההזמנה: ${cartUrl}\nלהסרה: ${unsubscribeUrl}`;
 }
+
+// ---- campaigns (newsletters to the whole list or a segment) ----
+// Blocks, in order: {type:"heading", text} · {type:"text", text} (blank line = new paragraph) · {type:"image", src, url?, alt?}
+// · {type:"products", title?, ids} (cards from the store's products, priced at send time) · {type:"button", text, url}.
+
+/** "פרסומת" must open the subject (Communications Law §30A); added when the author left it out. */
+export const adSubject = (subject) => (/^\s*פרסומת/.test(String(subject ?? "")) ? String(subject).trim() : `פרסומת: ${String(subject ?? "").trim()}`);
+
+const paragraphs = (text) => String(text ?? "").split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+
+/**
+ * The newsletter e-mail. `products` maps a block's ids to items (currentItems: name, price, image, url); `href(url)`
+ * turns every link into a tracked one; `unsubscribeUrl` is the contact's own. Returns {subject, html, text}.
+ */
+export function campaignEmail({ store, campaign, products = new Map(), href = (url) => url, unsubscribeUrl, test = false }) {
+  const onColor = store.colorText || "#fff";
+  const copy = storeCopy(store);
+  const subject = (test ? "[בדיקה] " : "") + adSubject(campaign.subject);
+  const textLines = [];
+  const body = (campaign.blocks || []).map((block) => {
+    if (block.type === "heading") {
+      textLines.push(block.text, "");
+      return `<tr><td style="padding:24px 24px 0;font-size:22px;font-weight:bold;line-height:1.35;color:#222">${esc(block.text)}</td></tr>`;
+    }
+    if (block.type === "text") {
+      textLines.push(...paragraphs(block.text), "");
+      return `<tr><td style="padding:12px 24px 0;font-size:16px;line-height:1.6;color:#222">${paragraphs(block.text)
+        .map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, "<br>")}</p>`).join("")}</td></tr>`;
+    }
+    if (block.type === "image") {
+      const img = `<img src="${esc(block.src)}" alt="${esc(block.alt || "")}" width="512" style="display:block;width:100%;max-width:512px;height:auto;border:0;border-radius:6px">`;
+      if (block.url) textLines.push(`${block.alt || "לפרטים"}: ${href(block.url)}`, "");
+      return `<tr><td style="padding:16px 24px 0">${block.url ? `<a href="${esc(href(block.url))}">${img}</a>` : img}</td></tr>`;
+    }
+    if (block.type === "products") {
+      const items = (block.ids || []).map((id) => products.get(String(id))).filter(Boolean);
+      if (!items.length) return "";
+      if (block.title) textLines.push(block.title);
+      const cells = items.map((i) => {
+        textLines.push(`- ${plainName(i.name)}: ${money(i.price)} ${href(i.url)}`);
+        return `<td width="50%" style="padding:8px;vertical-align:top;text-align:center">
+            <a href="${esc(href(i.url))}" style="color:#222;text-decoration:none">
+              ${i.image ? `<img src="${esc(i.image)}" alt="" width="220" style="display:block;width:100%;max-width:220px;height:auto;margin:0 auto 8px;border:0">` : ""}
+              <div style="font-size:14px;line-height:1.4;font-weight:bold">${esc(plainName(i.name))}</div>
+              <div style="font-size:14px;color:#555;margin-top:4px">${money(i.price)}</div>
+            </a></td>`;
+      });
+      textLines.push("");
+      const rows = [];
+      for (let k = 0; k < cells.length; k += 2) rows.push(`<tr>${cells[k]}${cells[k + 1] || '<td width="50%"></td>'}</tr>`);
+      return `<tr><td style="padding:16px 16px 0">${block.title ? `<div style="font-size:18px;font-weight:bold;padding:0 8px 8px;color:#222">${esc(block.title)}</div>` : ""}
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows.join("")}</table></td></tr>`;
+    }
+    if (block.type === "button") {
+      textLines.push(`${block.text}: ${href(block.url)}`, "");
+      return `<tr><td align="center" style="padding:24px">
+          <a href="${esc(href(block.url))}" style="display:inline-block;background:${store.color};color:${onColor};text-decoration:none;font-size:17px;font-weight:bold;padding:14px 32px;border-radius:6px">${esc(block.text)}</a></td></tr>`;
+    }
+    return "";
+  }).join("\n");
+  const html = `<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(subject)}</title></head>
+<body style="margin:0;padding:0;background:#f6f2ef;font-family:Arial,Helvetica,sans-serif;direction:rtl">
+  ${campaign.preheader ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">${esc(campaign.preheader)}</div>` : ""}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f2ef">
+    <tr><td align="center" style="padding:24px 12px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:8px;overflow:hidden;text-align:right">
+        <tr><td style="background:${store.color};padding:20px 24px;font-size:22px;font-weight:bold"><a href="${esc(href(store.site))}" style="color:${onColor};text-decoration:none">${esc(store.name)}</a></td></tr>
+        ${body}
+        <tr><td style="padding:16px 24px 24px;font-size:14px;color:#555;line-height:1.6">
+          ${store.contactEmail ? `${esc(copy.help)} <a href="mailto:${esc(store.contactEmail)}" style="color:${store.colorDark}">${esc(store.contactEmail)}</a>` : ""}${store.contactPhone ? ` · ${esc(store.contactPhone)}` : ""}
+        </td></tr>
+      </table>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
+        <tr><td style="padding:16px 24px;font-size:12px;color:#888;line-height:1.6;text-align:center">
+          ההודעה נשלחה מ${esc(store.name)}${store.address ? `, ${esc(store.address)}` : ""}.<br>
+          לא רוצה לקבל מאיתנו דיוור? <a href="${esc(unsubscribeUrl)}" style="color:#888">להסרה מרשימת התפוצה</a>${copy.footer ? `<br>
+          ${esc(copy.footer)}` : ""}
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    ...textLines,
+    `${store.name}${store.address ? `, ${store.address}` : ""}${store.contactEmail ? ` · ${store.contactEmail}` : ""}`,
+    `להסרה מרשימת התפוצה: ${unsubscribeUrl}`,
+    ...(copy.footer ? [copy.footer] : []),
+  ].join("\n");
+  return { subject, html, text };
+}
+
+/**
+ * The newsletter SMS: "פרסומת" first, the store named, the author's text with {link} replaced by a tracked link
+ * (added at the end when the text has none and the campaign has a url), and our removal link last.
+ */
+export function campaignSms({ store, campaign, link = null, unsubscribeUrl, test = false }) {
+  let text = String(campaign.sms_text ?? "").trim().replace(/^פרסומת\s*:?\s*/, "");
+  if (!text.includes(store.name)) text = `${store.name}: ${text}`;
+  if (link) text = text.includes("{link}") ? text.replace("{link}", link) : `${text} ${link}`;
+  else text = text.replace(/\s*\{link\}/g, "");
+  return `${test ? "[בדיקה] " : ""}פרסומת: ${text}\nלהסרה: ${unsubscribeUrl}`;
+}

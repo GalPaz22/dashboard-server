@@ -81,9 +81,10 @@ export function mayMarket(contact, channel) {
   return contact.consent?.[channel]?.status === "granted";
 }
 
-export async function revoke(db, contactId, channels, { source = "link", now = new Date() } = {}) {
+/** messageId: the message whose link they used (campaign counts), when known. */
+export async function revoke(db, contactId, channels, { source = "link", now = new Date(), messageId = null } = {}) {
   const set = {};
-  for (const channel of channels) set[`consent.${channel}`] = { status: "revoked", source, at: now };
+  for (const channel of channels) set[`consent.${channel}`] = { status: "revoked", source, at: now, ...(messageId ? { message_id: messageId } : {}) };
   const result = await db.collection(CONTACTS).updateOne({ _id: new ObjectId(String(contactId)) }, { $set: { ...set, updated_at: now } });
   return result.matchedCount > 0;
 }
