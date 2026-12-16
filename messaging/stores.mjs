@@ -14,6 +14,28 @@ export const STORES = {
     // Shabbat and late hours: no SMS. Times are Israel time.
     quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
   },
+  // Beautics (WooCommerce). Carts and consent come from the semantix-beautics plugin (1.19.0+): checkout_contact while
+  // the shopper types, marketing_consent on checkout_contact and on the order. The cart link lands on the site with
+  // ?smx_cart=, which the plugin refills and sends to the checkout.
+  "woo-beautics-shop-co-il": {
+    name: "ביוטיקס",
+    site: "https://www.beautics-shop.co.il",
+    checkoutUrl: "https://www.beautics-shop.co.il/checkout/",
+    contactEmail: null, // customer-service address for the footer: to come from the store
+    contactPhone: null,
+    address: null,      // the registered address for the footer: to come from the store
+    color: "#ffbacc",
+    colorDark: "#000000",
+    colorText: "#000000", // pink header and button: black text reads, white does not
+    smsSource: "Beautics", // must match a sender name approved on the SMS account
+    copy: {
+      subject: "פרסומת: המוצרים שבחרת עוד מחכים לך ב{store}",
+      intro: "שמרנו לך את מה שבחרת. ההזמנה עוד לא הושלמה, ואפשר להמשיך בדיוק מאיפה שעצרת.",
+      help: "שאלה על מוצר? אנחנו כאן:",
+      footer: null,
+    },
+    quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
+  },
 };
 
 export function storeProfile(dbName) {

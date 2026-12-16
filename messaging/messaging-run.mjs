@@ -25,7 +25,7 @@ try {
   for (const w of wouldSend) console.log(`  step ${w.step} ${w.channel}: ${w.items} items, ₪${w.value}, cart ${w.minutesSinceCart} min ago`);
   if (flag("preview")) {
     const product = await db.collection("products").findOne({ stockStatus: "instock", hidden: { $ne: true }, image: { $type: "string" } }, { sort: { updatedAt: -1 } });
-    const items = [{ product_id: String(product.ItemID), name: product.name, price: product.price, quantity: 2, image: product.image, url: product.url }];
+    const items = [{ product_id: String(product.ItemID ?? product.id), name: product.name, price: product.price, quantity: 2, image: product.image, url: product.url }];
     const input = { store: { ...store, address: store.address || "[כתובת העסק]" }, firstName: "דנה", items, cartUrl: store.checkoutUrl, unsubscribeUrl: "https://api.semantix-ai.com/m/u/example" };
     writeFileSync(flag("preview"), abandonedCartEmail(input).html);
     console.log("\nSMS:\n" + abandonedCartSms(input));

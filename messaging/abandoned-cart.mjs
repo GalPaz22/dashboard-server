@@ -5,11 +5,13 @@
 //   tracking_events  checkout_contact: who is at the checkout and their cart (the site script, while they type)
 //   checkout_events  checkout_initiated: the cart of a session already known from session_identities
 //                    checkout_completed: an order, by session or by the customer's e-mail / phone
+// Consent: a store whose checkout asks for it (the Beautics plugin) sends marketing_consent {email, sms, text, at} on
+// checkout_contact and on the order; syncCheckoutConsent turns those into marketing_contacts.
 // Writes marketing_messages: one document per (flow, contact, cart, step). Its unique key is the claim that keeps
 // the server's two instances from sending the same message twice.
 import crypto from "node:crypto";
 import { ObjectId } from "mongodb";
-import { CONTACTS, findContact, mayMarket, normalizeEmail, normalizePhone, unsubscribeToken } from "./consent.mjs";
+import { CONTACTS, findContact, mayMarket, normalizeEmail, normalizePhone, unsubscribeToken, upsertContact } from "./consent.mjs";
 import { inSendWindow } from "./stores.mjs";
 import { abandonedCartEmail, abandonedCartSms, trackedUrl } from "./templates.mjs";
 
@@ -40,7 +42,7 @@ export async function readCarts(db, { from }) {
   const since = new Date(from).toISOString();
   const contacts = await db.collection("tracking_events").find(
     { event_type: "checkout_contact", timestamp: { $gte: since } },
-    { projection: { session_id: 1, customer: 1, products: 1, cart_value: 1, timestamp: 1 } }).toArray();
+    { projection: { session_id: 1, customer: 1, products: 1, cart_value: 1, timestamp: 1, marketing_consent: 1 } }).toArray();
   const initiated = await db.collection("checkout_events").find(
     { event_type: "checkout_initiated", timestamp: { $gte: since } },
     { projection: { session_id: 1, products: 1, cart_value: 1, timestamp: 1 } }).toArray();
@@ -53,6 +55,7 @@ export async function readCarts(db, { from }) {
       at: time(row.timestamp),
       products: Array.isArray(row.products) && row.products.length ? row.products : prev.products || [],
       customer: row.customer || prev.customer || null,
+      consent: checkoutConsent(row) || prev.consent || null,
     });
   }
   const unknown = [...bySession.values()].filter((c) => !c.customer).map((c) => c.session_id);
@@ -62,6 +65,37 @@ export async function readCarts(db, { from }) {
     for (const id of ids) bySession.get(id.session_id).customer = { email: id.email, phone: id.phone, first_name: id.first_name };
   }
   return [...bySession.values()];
+}
+
+/** {email, sms, text, at} when the shopper ticked a marketing checkbox at the checkout, else null. */
+export function checkoutConsent(row) {
+  const c = row?.marketing_consent;
+  if (!c || typeof c !== "object" || !(c.email === true || c.sms === true)) return null;
+  return { email: c.email === true, sms: c.sms === true, text: String(c.text ?? "").slice(0, 500) || null, at: c.at || row.timestamp };
+}
+
+/**
+ * Checkout consent → marketing_contacts, for events since `from`: the checkbox ticked while typing (checkout_contact)
+ * or on the order. A revoke (unsubscribe link, import) stays: upsertContact never overrides it without resubscribe.
+ */
+export async function syncCheckoutConsent(db, { from, now = new Date() } = {}) {
+  const since = new Date(from).toISOString();
+  const filter = { timestamp: { $gte: since }, "marketing_consent": { $exists: true } };
+  const projection = { session_id: 1, customer: 1, timestamp: 1, marketing_consent: 1, order_id: 1, event_type: 1 };
+  const rows = [
+    ...await db.collection("tracking_events").find({ ...filter, event_type: "checkout_contact" }, { projection }).toArray(),
+    ...await db.collection("checkout_events").find({ ...filter, event_type: "checkout_completed" }, { projection }).toArray(),
+  ];
+  let recorded = 0;
+  for (const row of rows) {
+    const consent = checkoutConsent(row);
+    if (!consent || !row.customer) continue;
+    const contact = await upsertContact(db, { ...row.customer, consented_at: consent.at },
+      { consent: { email: consent.email, sms: consent.sms }, source: "checkout", now,
+        evidence: { event: row.event_type, session_id: row.session_id || null, order_id: row.order_id || null, text: consent.text } });
+    if (contact) recorded++;
+  }
+  return { events: rows.length, recorded };
 }
 
 /** Who bought since `from`: by session, e-mail and phone (orders carry the customer the site script saw). */
@@ -100,7 +134,7 @@ export async function currentItems(db, products, { productsCollection = "product
   return products.map((line) => {
     const row = byId.get(String(line.product_id));
     if (!row || row.hidden === true || row.notInStore === true || row.stockStatus === "outofstock" || !row.url) return null;
-    return { product_id: String(line.product_id), name: row.name || line.product_name, price: Number(row.price ?? line.price) || 0,
+    return { product_id: String(line.product_id), cart_id: line.cart_id ? String(line.cart_id) : null, name: row.name || line.product_name, price: Number(row.price ?? line.price) || 0,
       quantity: Math.max(1, Math.min(48, Number(line.quantity) || 1)), image: row.image || null, url: row.url };
   }).filter(Boolean).slice(0, maxItems);
 }
@@ -128,11 +162,22 @@ export async function runAbandonedCart(db, { store, senders, secret, baseUrl, li
   const summary = { live, carts: carts.length, bought: 0, noContact: 0, noConsent: { email: 0, sms: 0 }, capped: 0,
     soldOut: 0, notDue: 0, quiet: 0, sent: { email: 0, sms: 0 }, failed: 0, wouldSend: [] };
 
-  if (live) await ensureMessageIndexes(db);
+  if (live) {
+    await ensureMessageIndexes(db);
+    summary.consent = await syncCheckoutConsent(db, { from: nowMs - rules.maxAgeMs, now });
+  }
   const touched = new Map(); // contact → cart messaged in this run
   for (const cart of carts) {
     const details = cart.customer || {};
-    const found = await findContact(db, details);
+    let found = await findContact(db, details);
+    // Dry run: the consent ticked at this checkout counts as recorded (live, syncCheckoutConsent has written it).
+    if (!live && cart.consent && (normalizeEmail(details.email) || normalizePhone(details.phone))) {
+      const base = found || { _id: `checkout:${normalizeEmail(details.email) || normalizePhone(details.phone)}`,
+        email: normalizeEmail(details.email), phone: normalizePhone(details.phone), first_name: details.first_name, consent: {}, suppressed: {} };
+      const consent = { ...base.consent };
+      for (const ch of ["email", "sms"]) if (cart.consent[ch] && consent[ch]?.status !== "revoked") consent[ch] = { status: "granted", source: "checkout" };
+      found = { ...base, consent };
+    }
     const contact = found || (assumeConsent && (normalizeEmail(details.email) || normalizePhone(details.phone)) ? {
       _id: `assumed:${normalizeEmail(details.email) || normalizePhone(details.phone)}`, email: normalizeEmail(details.email), phone: normalizePhone(details.phone),
       first_name: details.first_name, consent: { email: { status: "granted" }, sms: { status: "granted" } } } : null);

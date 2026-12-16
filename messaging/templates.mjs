@@ -15,10 +15,21 @@ export function trackedUrl(url, { channel, flow, messageId }) {
 
 const plainName = (name) => String(name ?? "").split("|")[0].trim();
 
+// Mano Vino's wording is the default; a store's profile.copy replaces any of it.
+const DEFAULT_COPY = {
+  subject: "פרסומת: הבקבוקים שבחרת עוד מחכים לך ב{store}",
+  intro: "שמרנו לך את מה שבחרת. ההזמנה עוד לא הושלמה, ואפשר להמשיך בדיוק מאיפה שעצרת.",
+  help: "שאלה על יין? אנחנו כאן:",
+  footer: "שתייה מופרזת של אלכוהול מסכנת חיים. אסור למכור משקאות משכרים לקטינים.",
+};
+export const storeCopy = (store) => ({ ...DEFAULT_COPY, ...(store.copy || {}) });
+
 export function abandonedCartEmail({ store, firstName, items, cartUrl, unsubscribeUrl, track = (url) => url }) {
   const hello = firstName ? `היי ${esc(firstName)},` : "היי,";
   const total = items.reduce((sum, i) => sum + i.price * i.quantity, 0);
-  const subject = `פרסומת: הבקבוקים שבחרת עוד מחכים לך ב${store.name}`;
+  const copy = storeCopy(store);
+  const onColor = store.colorText || "#fff";
+  const subject = copy.subject.replace("{store}", store.name);
   const rows = items.map((i) => `
         <tr>
           <td style="padding:12px 0;border-bottom:1px solid #eee;width:84px;vertical-align:top">
@@ -36,10 +47,10 @@ export function abandonedCartEmail({ store, firstName, items, cartUrl, unsubscri
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f2ef">
     <tr><td align="center" style="padding:24px 12px">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:8px;overflow:hidden;text-align:right">
-        <tr><td style="background:${store.color};padding:20px 24px;color:#fff;font-size:22px;font-weight:bold">${esc(store.name)}</td></tr>
+        <tr><td style="background:${store.color};padding:20px 24px;color:${onColor};font-size:22px;font-weight:bold">${esc(store.name)}</td></tr>
         <tr><td style="padding:24px 24px 8px;font-size:16px;line-height:1.6;color:#222">
           <p style="margin:0 0 12px">${hello}</p>
-          <p style="margin:0">שמרנו לך את מה שבחרת. ההזמנה עוד לא הושלמה, ואפשר להמשיך בדיוק מאיפה שעצרת.</p>
+          <p style="margin:0">${esc(copy.intro)}</p>
         </td></tr>
         <tr><td style="padding:8px 24px">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}
@@ -47,17 +58,17 @@ export function abandonedCartEmail({ store, firstName, items, cartUrl, unsubscri
           <p style="margin:12px 0 0;font-size:15px;color:#222">סה״כ בעגלה: <strong>${money(total)}</strong></p>
         </td></tr>
         <tr><td align="center" style="padding:24px">
-          <a href="${esc(cartUrl)}" style="display:inline-block;background:${store.color};color:#fff;text-decoration:none;font-size:17px;font-weight:bold;padding:14px 32px;border-radius:6px">להשלמת ההזמנה</a>
+          <a href="${esc(cartUrl)}" style="display:inline-block;background:${store.color};color:${onColor};text-decoration:none;font-size:17px;font-weight:bold;padding:14px 32px;border-radius:6px">להשלמת ההזמנה</a>
         </td></tr>
         <tr><td style="padding:0 24px 24px;font-size:14px;color:#555;line-height:1.6">
-          שאלה על יין? אנחנו כאן: <a href="mailto:${esc(store.contactEmail)}" style="color:${store.colorDark}">${esc(store.contactEmail)}</a>${store.contactPhone ? ` · ${esc(store.contactPhone)}` : ""}
+          ${esc(copy.help)} <a href="mailto:${esc(store.contactEmail)}" style="color:${store.colorDark}">${esc(store.contactEmail)}</a>${store.contactPhone ? ` · ${esc(store.contactPhone)}` : ""}
         </td></tr>
       </table>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
         <tr><td style="padding:16px 24px;font-size:12px;color:#888;line-height:1.6;text-align:center">
           ההודעה נשלחה מ${esc(store.name)}${store.address ? `, ${esc(store.address)}` : ""}.<br>
-          לא רוצה לקבל מאיתנו דיוור? <a href="${esc(unsubscribeUrl)}" style="color:#888">להסרה מרשימת התפוצה</a><br>
-          שתייה מופרזת של אלכוהול מסכנת חיים. אסור למכור משקאות משכרים לקטינים.
+          לא רוצה לקבל מאיתנו דיוור? <a href="${esc(unsubscribeUrl)}" style="color:#888">להסרה מרשימת התפוצה</a>${copy.footer ? `<br>
+          ${esc(copy.footer)}` : ""}
         </td></tr>
       </table>
     </td></tr>
@@ -67,7 +78,7 @@ export function abandonedCartEmail({ store, firstName, items, cartUrl, unsubscri
   const text = [
     hello.replace(/&#39;|&quot;|&amp;/g, (m) => ({ "&#39;": "'", "&quot;": '"', "&amp;": "&" })[m]),
     "",
-    "שמרנו לך את מה שבחרת. ההזמנה עוד לא הושלמה:",
+    copy.intro,
     ...items.map((i) => `- ${plainName(i.name)}${i.quantity > 1 ? ` × ${i.quantity}` : ""}: ${money(i.price)}`),
     `סה״כ: ${money(total)}`,
     "",

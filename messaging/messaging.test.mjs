@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { ObjectId } from "mongodb";
 import { signV4, sesSender, sms019Sender, flashySmsSender, sendersFromEnv, smsNumber, logSender } from "./providers.mjs";
 import { upsertContact, mayMarket, unsubscribeToken, readUnsubscribeToken, revoke, findContact } from "./consent.mjs";
-import { runAbandonedCart, recoveredOrders, MESSAGES } from "./abandoned-cart.mjs";
+import { runAbandonedCart, recoveredOrders, syncCheckoutConsent, MESSAGES } from "./abandoned-cart.mjs";
+import { abandonedCartEmail, abandonedCartSms } from "./templates.mjs";
 import { storeProfile, inSendWindow } from "./stores.mjs";
 import { registerMessagingRoutes } from "./index.mjs";
 
@@ -19,6 +20,7 @@ const matches = (doc, filter = {}) => Object.entries(filter).every(([key, want])
       if (op === "$ne") return value === null ? have != null : !same(have, value);
       if (op === "$type") return value === "string" ? typeof have === "string" : typeof have === value;
       if (op === "$gte") return have != null && have >= value;
+      if (op === "$exists") return (have !== undefined) === value;
       throw new Error("unsupported " + op);
     });
   }
@@ -350,4 +352,105 @@ test("unsubscribe page asks first, then revokes the channel (or both)", async ()
   await call("POST", "/m/u/:store/:token", { store: "manoVino", token }, { all: "1" });
   assert.equal(mayMarket(db.data.marketing_contacts[0], "sms"), false);
   assert.equal((await call("GET", "/m/u/:store/:token", { store: "manoVino", token: token + "x" })).statusCode, 404);
+});
+
+// ---- Beautics: carts and consent from the WooCommerce plugin ----
+const BT = "woo-beautics-shop-co-il";
+const btStore = { ...storeProfile(BT), contactEmail: "service@example.com", address: "רחוב דוגמה 2, חיפה" };
+const btProducts = [
+  { id: "woo_product_196125", name: "מכונת שיוף Strong 207B", price: 349, image: "https://img/m.jpg", url: "https://www.beautics-shop.co.il/product/m/", stockStatus: "instock" },
+  { id: "woo_product_500", name: "לק ג'ל 15 מ\"ל", price: 39, url: "https://www.beautics-shop.co.il/product/g/", stockStatus: "instock" },
+];
+const btCart = (minutes, consent, extra = {}) => ({
+  event_type: "checkout_contact", session_id: "vis-bt-1", timestamp: iso(minutes), event_id: "contact-1",
+  customer: { email: "Noa@Example.com", phone: "0521112233", first_name: "נועה" },
+  products: [{ product_id: "woo_product_196125", cart_id: "196125", quantity: 1, price: 349 }, { product_id: "woo_product_500", cart_id: "501", quantity: 2, price: 39 }],
+  ...(consent ? { marketing_consent: { email: true, sms: consent === "both", text: "אני מאשר/ת קבלת דיוור", at: iso(minutes) } } : {}),
+  ...extra,
+});
+const btDb = (events, orders = []) => fakeDb({ tracking_events: events, checkout_events: orders, products: btProducts, session_identities: [] });
+const btRun = (db, minutes, extra = {}) => runAbandonedCart(db, { store: btStore, senders: senders(), secret: SECRET, baseUrl: BASE, now: at(minutes), ...extra });
+
+test("Beautics profile is not live until the store's contact address and legal address are in", () => {
+  const p = storeProfile(BT);
+  assert.equal(p.readyForLive, false);
+  assert.deepEqual(p.missing, ["contactEmail", "address"]);
+});
+
+test("Beautics e-mail: own wording, black text on the pink, no alcohol warning", () => {
+  const items = [{ product_id: "woo_product_500", name: "לק ג'ל", price: 39, quantity: 2, url: "https://www.beautics-shop.co.il/product/g/" }];
+  const mail = abandonedCartEmail({ store: btStore, firstName: "נועה", items, cartUrl: "https://c", unsubscribeUrl: "https://u" });
+  assert.equal(mail.subject, "פרסומת: המוצרים שבחרת עוד מחכים לך בביוטיקס");
+  assert.doesNotMatch(mail.html, /אלכוהול|יין/);
+  assert.match(mail.html, /background:#ffbacc;padding:20px 24px;color:#000000/);
+  assert.match(mail.html, /רחוב דוגמה 2, חיפה/);
+  const manoMail = abandonedCartEmail({ store, firstName: null, items, cartUrl: "https://c", unsubscribeUrl: "https://u" });
+  assert.match(manoMail.html, /אלכוהול/);
+  assert.match(abandonedCartSms({ store: btStore, firstName: "נועה", items, cartUrl: "https://c", unsubscribeUrl: "https://u" }), /^פרסומת: נועה, לק ג'ל עוד מחכים לך בעגלה בביוטיקס/);
+});
+
+test("Beautics: consent ticked at the checkout counts in a dry run (nothing written), no consent means nothing, e-mail-only consent gets no SMS", async () => {
+  const withConsent = btDb([btCart(-90, "email")]);
+  const r = await btRun(withConsent, 0);
+  assert.equal(r.wouldSendCount, 1);
+  assert.deepEqual(r.wouldSend[0], { step: 1, channel: "email", items: 2, value: 427, minutesSinceCart: 90 });
+  assert.equal((withConsent.data.marketing_contacts || []).length, 0);
+  assert.equal((withConsent.data[MESSAGES] || []).length, 0);
+
+  const without = await btRun(btDb([btCart(-90, null)]), 0);
+  assert.equal(without.wouldSendCount, 0);
+  assert.equal(without.noContact, 1);
+
+  // E-mail consent only: after the e-mail went out, the next-day SMS step is passed over.
+  const emailOnly = btDb([btCart(-23 * 60, "email")]);
+  const s = { email: async () => ({ ok: true, id: "e" }), sms: async () => { throw new Error("no SMS without consent"); } };
+  assert.equal((await btRun(emailOnly, -22 * 60, { live: true, senders: s })).sent.email, 1);
+  const next = await btRun(emailOnly, 0, { live: true, senders: s });
+  assert.equal(next.noConsent.sms, 1);
+});
+
+test("Beautics live: checkout consent is recorded with its evidence, the cart link refills by Woo id, a buyer gets nothing", async () => {
+  const db = btDb([btCart(-90, "both")]);
+  const sent = [];
+  const s = { email: async (m) => { sent.push(m); return { ok: true, id: "e1" }; }, sms: async () => ({ ok: true }) };
+  const r = await btRun(db, 0, { live: true, senders: s });
+  assert.equal(r.sent.email, 1);
+  assert.deepEqual(r.consent, { events: 1, recorded: 1 });
+  const contact = db.data.marketing_contacts[0];
+  assert.equal(contact.email, "noa@example.com");
+  assert.equal(contact.consent.sms.status, "granted");
+  assert.deepEqual(contact.consent.email.evidence, { event: "checkout_contact", session_id: "vis-bt-1", order_id: null, text: "אני מאשר/ת קבלת דיוור" });
+  const message = db.data[MESSAGES].find((m) => m.status === "sent");
+  assert.deepEqual(message.items.map((i) => i.cart_id), ["196125", "501"]);
+
+  // The link: /m/c/<store>/<message> → home with smx_cart of Woo ids (variation 501, not the parent).
+  const routes = {};
+  const app = { get: (path, fn) => { routes["GET " + path] = fn; }, post: () => {} };
+  registerMessagingRoutes(app, { getDb: async () => db, env: { MESSAGING_STORES: BT, MESSAGING_SECRET: SECRET } });
+  let location;
+  await routes["GET /m/c/:store/:id"]({ params: { store: BT, id: String(message._id) } },
+    { set() { return this; }, redirect: (code, url) => { location = url; }, status() { return this; }, end() {} });
+  const url = new URL(location);
+  assert.equal(url.origin + url.pathname, "https://www.beautics-shop.co.il/");
+  assert.equal(url.searchParams.get("smx_cart"), "196125x1,501x2");
+  assert.equal(url.searchParams.get("utm_source"), "semantix");
+
+  // A revoke stays revoked even when the shopper ticks the box again on a later checkout event.
+  await revoke(db, contact._id, ["email"]);
+  await syncCheckoutConsent(db, { from: at(-200) });
+  assert.equal(db.data.marketing_contacts[0].consent.email.status, "revoked");
+
+  const bought = btDb([btCart(-90, "both")], [{ event_type: "checkout_completed", session_id: "vis-bt-1", timestamp: iso(-30), customer: { email: "noa@example.com" } }]);
+  const rb = await btRun(bought, 0, { live: true, senders: s });
+  assert.equal(rb.bought, 1);
+  assert.equal(rb.sent.email, 0);
+});
+
+test("Consent on the order itself is recorded too", async () => {
+  const db = btDb([], [{ event_type: "checkout_completed", order_id: "9001", session_id: "vis-bt-2", timestamp: iso(-10),
+    customer: { email: "yael@example.com", phone: "0501234567", first_name: "יעל" }, marketing_consent: { email: true, sms: true, text: "t" } }]);
+  assert.deepEqual(await syncCheckoutConsent(db, { from: at(-60) }), { events: 1, recorded: 1 });
+  const c = db.data.marketing_contacts[0];
+  assert.ok(mayMarket(c, "email") && mayMarket(c, "sms"));
+  assert.equal(c.consent.sms.evidence.order_id, "9001");
 });
