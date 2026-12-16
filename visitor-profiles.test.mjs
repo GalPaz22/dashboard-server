@@ -117,3 +117,24 @@ test('the route adds taste to the profile update', async () => {
   assert.ok(calls[0][1].$inc['taste.sport.ריצה'] > 0);
   assert.ok(calls[0][1].$set.taste_at instanceof Date);
 });
+
+test('Mano Vino beacons (vis_ ids) are kept, with no env needed', async () => {
+  assert.ok(cleanBeacon({ ...base, session_id: 'vis_1791097501952_t96wm8l1x' }));
+  assert.equal(cleanBeacon({ ...base, session_id: 'vis_x' }), null);
+  assert.equal(cleanBeacon({ ...base, session_id: 'other_1791097501952' }), null);
+  const calls = [];
+  const collection = { createIndex: async () => {}, updateOne: async (...args) => calls.push(args) };
+  const app = express();
+  delete process.env.PROFILE_TRACKING_STORES;
+  mountVisitorProfiles(app, { express,
+    getStoreConfigByApiKey: async (key) => (key === 'mv' ? { dbName: 'manoVino' } : null),
+    getMongoClient: async () => ({ db: () => ({ collection: () => collection }) }) });
+  const server = app.listen(0);
+  await fetch(`http://127.0.0.1:${server.address().port}/profile/beacon`, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ ...base, key: 'mv', session_id: 'vis_1791097501952_t96wm8l1x', page: { type: 'category', path: '/shop/wines/israel', categories: [{ slug: 'wines/israel', name: 'ישראל' }] } }) });
+  await new Promise((r) => setTimeout(r, 50));
+  server.close();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0]._id, 'vis_1791097501952_t96wm8l1x');
+  assert.equal(calls[0][1].$inc['categories.wines/israel.views'], 1);
+});
