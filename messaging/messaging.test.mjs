@@ -454,3 +454,46 @@ test("Consent on the order itself is recorded too", async () => {
   assert.ok(mayMarket(c, "email") && mayMarket(c, "sms"));
   assert.equal(c.consent.sms.evidence.order_id, "9001");
 });
+
+// ---- importing contacts from Flashy's CSV exports ----
+import { parseCsv, mapColumns, readStatus, planFile, applyPlan } from "./import-contacts.mjs";
+
+test("CSV: BOM, quotes, semicolons and Hebrew headers", () => {
+  const rows = parseCsv('﻿Email;שם פרטי;"Phone"\r\n"a@x.co";"נועה ""הגדולה""";054-1234567\r\n\r\nb@x.co;;\n');
+  assert.deepEqual(rows, [{ Email: "a@x.co", "שם פרטי": 'נועה "הגדולה"', Phone: "054-1234567" }, { Email: "b@x.co", "שם פרטי": "", Phone: "" }]);
+  assert.deepEqual(mapColumns(["Email", "Phone", "First Name", "SMS Status", "Email Status", "Created At", "Source"]),
+    { sms: "SMS Status", emailStatus: "Email Status", email: "Email", phone: "Phone", first_name: "First Name", subscribed_at: "Created At", source: "Source" });
+  assert.equal(mapColumns(["Email", "Phone"], { sms: "Phone" }).phone, undefined, "a column given by --map is not reused");
+  assert.equal(readStatus("Subscribed"), "granted");
+  assert.equal(readStatus("unsubscribed"), "revoked");
+  assert.equal(readStatus("pending"), null);
+});
+
+test("Import: e-mail consent from the list, SMS only when its column says so, unsubscribers revoke both and win", async () => {
+  const subs = parseCsv("Email,Phone,First Name,SMS Status,Email Status,Created At\n" +
+    "dana@example.com,0541234567,דנה,subscribed,subscribed,2025-03-01\n" +
+    "noa@example.com,0521112233,נועה,,subscribed,\n" +
+    "gone@example.com,0501112233,,unsubscribed,unsubscribed,\n" +
+    "late@example.com,,,,,\n" +
+    "not-an-email,12,,,,\n");
+  const plan = planFile(subs, { kind: "subscribers", file: "subs.csv", mapping: mapColumns(Object.keys(subs[0])) });
+  assert.deepEqual(plan.counts, { rows: 5, invalid: 1, grantEmail: 3, grantSms: 1, revoke: 0, emailStatusNo: 1, smsUnknown: 1 });
+  const unsubs = parseCsv("Email\nlate@example.com\n");
+  const out = planFile(unsubs, { kind: "unsubscribers", file: "out.csv", mapping: mapColumns(["Email"]) });
+
+  const db = fakeDb({});
+  // Dana unsubscribed through our own link earlier: the import does not bring her back.
+  const dana = await upsertContact(db, { email: "dana@example.com" }, { consent: { email: true }, source: "checkout" });
+  await revoke(db, dana._id, ["email"]);
+  const result = await applyPlan(db, [...plan.entries, ...out.entries], { now: at(0) });
+  assert.equal(result.keptRevoked, 1);
+  const byEmail = (e) => db.data.marketing_contacts.find((c) => c.email === e);
+  assert.equal(byEmail("dana@example.com").consent.email.status, "revoked");
+  assert.equal(byEmail("dana@example.com").consent.sms.status, "granted");
+  assert.equal(byEmail("noa@example.com").consent.email.status, "granted");
+  assert.equal(byEmail("noa@example.com").consent.sms, undefined, "no SMS status → no SMS consent");
+  assert.equal(byEmail("noa@example.com").consent.email.evidence.file, "subs.csv");
+  assert.equal(byEmail("gone@example.com").consent.email.status, "revoked");
+  assert.equal(byEmail("late@example.com").consent.email.status, "revoked", "unsubscribers file wins over the list");
+  assert.ok(!mayMarket(byEmail("late@example.com"), "email"));
+});
