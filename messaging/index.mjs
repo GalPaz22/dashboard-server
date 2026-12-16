@@ -7,11 +7,13 @@
 //   MESSAGING_BASE_URL     public address of this server, e.g. https://api.semantix-ai.com
 //   MESSAGING_TEST_SENDS   stores whose campaign test messages really go out while the store is still in dry run
 //   SEMANTIX_ADMIN_TOKEN   the campaigns admin API (campaigns.mjs) answers only requests carrying it in X-Semantix-Admin
+//   SES_SNS_TOPICS         SNS topics whose SES bounces / complaints POST /m/ses accepts (ses-feedback.mjs)
 //   MESSAGING_EMAIL_RATE / MESSAGING_SMS_RATE   campaign messages per second (default 14 / 5)
 //   SES_*, MESSAGING_EMAIL_FROM, SMS_PROVIDER ("flashy" | "019"), FLASHY_API_KEY or SMS019_USERNAME + SMS019_TOKEN; each store sends under its own smsSource
 import { ObjectId } from "mongodb";
 import { runAbandonedCart, MESSAGES } from "./abandoned-cart.mjs";
 import { CAMPAIGN_RULES, registerCampaignRoutes, runCampaigns } from "./campaigns.mjs";
+import { registerSesFeedback } from "./ses-feedback.mjs";
 import { CONTACTS, readUnsubscribeToken, revoke } from "./consent.mjs";
 import { sendersFromEnv } from "./providers.mjs";
 import { storeProfile } from "./stores.mjs";
@@ -105,13 +107,14 @@ label{display:block;margin:12px 0 20px;font-size:15px}a{color:${store?.colorDark
 
 /**
  * Public routes: GET /m/c/:store/:id (cart link), GET+POST /m/u/:store/:token (unsubscribe), GET /m/l/:store/:id/:n
- * (campaign link); and the campaigns admin API under /m/admin/:store/ (campaigns.mjs; X-Semantix-Admin only).
+ * (campaign link), POST /m/ses (SES bounces and complaints, signed by SNS); and the campaigns admin API under /m/admin/:store/ (campaigns.mjs; X-Semantix-Admin only).
  */
 export function registerMessagingRoutes(app, { getDb, formParser = (req, res, next) => next(), env = process.env, log = console,
-  productsCollection = async () => "products", senders = null, now = undefined }) {
+  productsCollection = async () => "products", senders = null, now = undefined, textParser = undefined, fetchCert = undefined }) {
   const allowed = new Set(list(env.MESSAGING_STORES));
   const known = (name) => allowed.has(name) && storeProfile(name);
   const testSends = new Set(list(env.MESSAGING_TEST_SENDS));
+  registerSesFeedback(app, { getDb, env, log, bodyParser: textParser, fetchCert, now });
   registerCampaignRoutes(app, { getDb, env, log, productsCollection, known, now, isLive: (name) => liveState(env, name, storeProfile(name)),
     // Test messages go out for real in a live store, or one listed in MESSAGING_TEST_SENDS; otherwise they are only logged.
     senders: senders || ((store) => sendersFromEnv(env, { live: liveState(env, store.dbName, store) || testSends.has(store.dbName), log })) });

@@ -24,7 +24,7 @@
 //   | {type:"products", title?, ids: [product id]} | {type:"button", text, url}], sms_text ("{link}" marks the link),
 //   sms_url, utm_campaign, audience: {type:"all"} | {type:"contacts", contact_ids?, emails?, phones?, label?}}
 //   (emails / phones are matched to contacts when saved; the ones without a contact come back in `unmatched`).
-// Stats: {recipients, sent, failed, unknown (claimed, never confirmed), dry, clicks, clickers, unsubscribes,
+// Stats: {recipients, sent, failed, unknown (claimed, never confirmed), dry, bounces (permanent), complaints, clicks, clickers, unsubscribes,
 //   orders, revenue, ordersAfterClick, revenueAfterClick, skipped: {noConsent, suppressed}} — orders are by the
 //   contact's e-mail / phone within 7 days of their message: bought after it, not necessarily because of it.
 import crypto from "node:crypto";
@@ -379,10 +379,10 @@ export async function campaignStats(db, campaignId, { windowMs = CAMPAIGN_RULES.
   const id = new ObjectId(String(campaignId));
   const campaign = await db.collection(CAMPAIGNS).findOne({ _id: id }, { projection: { channel: 1, progress: 1 } });
   const rows = await db.collection(MESSAGES).find({ campaign_id: id, test: { $ne: true } },
-    { projection: { contact_id: 1, status: 1, clicks: 1, clicked_at: 1, sent_at: 1, dry: 1, _id: 1 } }).toArray();
+    { projection: { contact_id: 1, status: 1, clicks: 1, clicked_at: 1, sent_at: 1, dry: 1, bounce: 1, complaint: 1, _id: 1 } }).toArray();
   const byContact = new Map();
   for (const r of rows) { const k = String(r.contact_id); if (!byContact.has(k)) byContact.set(k, []); byContact.get(k).push(r); }
-  const stats = { recipients: byContact.size, sent: 0, failed: 0, unknown: 0, dry: 0, clicks: 0, clickers: 0, unsubscribes: 0,
+  const stats = { recipients: byContact.size, sent: 0, failed: 0, unknown: 0, dry: 0, bounces: 0, complaints: 0, clicks: 0, clickers: 0, unsubscribes: 0,
     orders: 0, revenue: 0, ordersAfterClick: 0, revenueAfterClick: 0,
     skipped: { noConsent: campaign?.progress?.noConsent || 0, suppressed: campaign?.progress?.suppressed || 0 } };
   const delivered = new Map(); // contact → its sent message
@@ -392,6 +392,8 @@ export async function campaignStats(db, campaignId, { windowMs = CAMPAIGN_RULES.
     else if (sent) { stats.sent++; delivered.set(k, sent); }
     else if (list.some((m) => m.status === "sending")) stats.unknown++;
     else stats.failed++;
+    if (list.some((m) => m.bounce?.permanent)) stats.bounces++;
+    if (list.some((m) => m.complaint)) stats.complaints++;
     const clicks = list.reduce((s, m) => s + (m.clicks || 0), 0);
     stats.clicks += clicks;
     if (clicks) stats.clickers++;

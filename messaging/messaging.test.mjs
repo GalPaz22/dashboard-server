@@ -689,7 +689,7 @@ test("campaign counts: clicks through the tracked link, unsubscribes from its li
     { _id: new ObjectId(), event_type: "checkout_completed", timestamp: iso(8 * 24 * 60), total: 999, customer: { email: "a@example.com" } },
     { _id: new ObjectId(), event_type: "checkout_completed", timestamp: iso(60), total: 50, customer: { phone: "0502222222" } });
   const stats = await campaignStats(db, db.data[CAMPAIGNS][0]._id);
-  assert.deepEqual(stats, { recipients: 2, sent: 2, failed: 0, unknown: 0, dry: 0, clicks: 2, clickers: 1, unsubscribes: 1,
+  assert.deepEqual(stats, { recipients: 2, sent: 2, failed: 0, unknown: 0, dry: 0, bounces: 0, complaints: 0, clicks: 2, clickers: 1, unsubscribes: 1,
     orders: 1, revenue: 300, ordersAfterClick: 1, revenueAfterClick: 300, skipped: { noConsent: 0, suppressed: 1 } });
 });
 
@@ -744,4 +744,98 @@ test("campaigns admin API: hidden without the token; create, preview, test, sche
   assert.equal((await call("POST", "/m/admin/:store/campaigns/:id/unschedule", { store: "manoVino", id }, {}, auth)).statusCode, 409);
   const listed = await call("GET", "/m/admin/:store/campaigns", { store: "manoVino" }, null, auth);
   assert.equal(listed.body.campaigns.length, 1);
+});
+
+// ---- SES bounces and complaints (through SNS) ----
+import crypto from "node:crypto";
+import { snsStringToSign, verifySns } from "./ses-feedback.mjs";
+
+const snsKeys = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+const SNS_PEM = snsKeys.publicKey.export({ type: "spki", format: "pem" });
+const TOPIC = "arn:aws:sns:eu-west-1:123456789012:ses-feedback";
+function snsMessage(fields, { version = "2", key = snsKeys.privateKey } = {}) {
+  const m = { MessageId: "sns-1", Timestamp: iso(0), TopicArn: TOPIC, SignatureVersion: version,
+    SigningCertURL: "https://sns.eu-west-1.amazonaws.com/SimpleNotificationService-abc.pem", ...fields };
+  m.Signature = crypto.sign(version === "2" ? "sha256" : "sha1", Buffer.from(snsStringToSign(m)), key).toString("base64");
+  return m;
+}
+const sesEvent = (event) => snsMessage({ Type: "Notification", Message: JSON.stringify(event) });
+const bounce = (email, bounceType, extra = {}) => ({ eventType: "Bounce", mail: { messageId: "ses-1", tags: { store: ["manoVino"] } },
+  bounce: { bounceType, bounceSubType: bounceType === "Permanent" ? "General" : "MailboxFull", bouncedRecipients: [{ emailAddress: email }] }, ...extra });
+function sesApp(db, extra = {}) {
+  const { app, call } = fakeApp();
+  const fetched = [];
+  registerMessagingRoutes(app, { getDb: async () => db, log: quiet, fetchCert: async () => SNS_PEM,
+    env: { MESSAGING_STORES: "manoVino", MESSAGING_SECRET: SECRET, SES_SNS_TOPICS: TOPIC, ...extra } });
+  return { post: (body) => call("POST", "/m/ses", {}, typeof body === "string" ? body : JSON.stringify(body)), fetched };
+}
+
+test("SNS signatures: version 1 and 2 verify; a changed message, another key or a non-Amazon certificate do not", async () => {
+  const fetchCert = async () => SNS_PEM;
+  assert.equal(await verifySns(sesEvent(bounce("a@example.com", "Permanent")), { fetchCert }), true);
+  assert.equal(await verifySns(snsMessage({ Type: "Notification", Message: "{}" }, { version: "1" }), { fetchCert }), true);
+  const changed = { ...sesEvent(bounce("a@example.com", "Permanent")), Message: "{}" };
+  assert.equal(await verifySns(changed, { fetchCert }), false);
+  const other = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  assert.equal(await verifySns(snsMessage({ Type: "Notification", Message: "{}" }, { key: other }), { fetchCert }), false);
+  let asked = false;
+  const evil = snsMessage({ Type: "Notification", Message: "{}", SigningCertURL: "https://evil.example.com/x.pem" });
+  assert.equal(await verifySns(evil, { fetchCert: async () => { asked = true; return SNS_PEM; } }), false);
+  assert.equal(asked, false);
+});
+
+test("a permanent bounce suppresses the address and marks the message; campaigns pass it over", async () => {
+  const { db, people } = await listShop();
+  db.data[CAMPAIGNS] = [newsletter()];
+  await sendCampaigns(db, senders(), 0);
+  const toA = db.data[MESSAGES].find((m) => String(m.contact_id) === String(people.a._id));
+  const res = await sesApp(db).post(sesEvent(bounce("A@example.com", "Permanent", { mail: { messageId: toA.provider_id, tags: { store: ["manoVino"] } } })));
+  assert.equal(res.statusCode, 200);
+  const a = db.data.marketing_contacts.find((c) => c.email === "a@example.com");
+  assert.equal(a.suppressed.email.reason, "bounce");
+  assert.equal(mayMarket(a, "email"), false);
+  assert.equal(mayMarket(a, "sms"), true); // the phone still may get SMS
+  assert.equal(db.data[MESSAGES].find((m) => m._id.equals(toA._id)).bounce.permanent, true);
+  assert.equal((await campaignStats(db, db.data[CAMPAIGNS][0]._id)).bounces, 1);
+  db.data[CAMPAIGNS].push(newsletter({ _id: new ObjectId() }));
+  const s = senders();
+  await sendCampaigns(db, s, 10);
+  assert.deepEqual(s.email.sent.map((m) => m.to), ["b@example.com"]);
+});
+
+test("a complaint suppresses and revokes e-mail consent; a temporary bounce changes nothing", async () => {
+  const { db } = await listShop();
+  const { post } = sesApp(db);
+  await post(sesEvent(bounce("b@example.com", "Transient")));
+  assert.equal(mayMarket(db.data.marketing_contacts.find((c) => c.email === "b@example.com"), "email"), true);
+  await post(sesEvent({ notificationType: "Complaint", mail: { messageId: "ses-9" },
+    complaint: { complaintFeedbackType: "abuse", complainedRecipients: [{ emailAddress: "b@example.com" }] } }));
+  const b = db.data.marketing_contacts.find((c) => c.email === "b@example.com");
+  assert.equal(b.suppressed.email.reason, "complaint");
+  assert.equal(b.consent.email.status, "revoked");
+  assert.equal(b.consent.email.source, "complaint");
+});
+
+test("SES feedback refuses unknown topics and bad signatures, and confirms its subscription only at an Amazon address", async () => {
+  const { db } = await listShop();
+  const { post } = sesApp(db);
+  const forged = { ...sesEvent(bounce("a@example.com", "Permanent")), Signature: Buffer.from("nope").toString("base64") };
+  assert.equal((await post(forged)).statusCode, 403);
+  assert.equal((await post({ ...sesEvent(bounce("a@example.com", "Permanent")), TopicArn: "arn:aws:sns:eu-west-1:1:other" })).statusCode, 403);
+  assert.equal((await post("not json")).statusCode, 400);
+  assert.equal(mayMarket(db.data.marketing_contacts.find((c) => c.email === "a@example.com"), "email"), true);
+
+  const realFetch = globalThis.fetch;
+  const visited = [];
+  globalThis.fetch = async (url) => { visited.push(String(url)); return { ok: true, status: 200 }; };
+  try {
+    const confirm = snsMessage({ Type: "SubscriptionConfirmation", Message: "confirm", Token: "t",
+      SubscribeURL: "https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription&Token=t" });
+    assert.equal((await post(confirm)).statusCode, 200);
+    const evil = snsMessage({ Type: "SubscriptionConfirmation", Message: "confirm", Token: "t", SubscribeURL: "https://evil.example.com/?x" });
+    assert.equal((await post(evil)).statusCode, 400);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(visited, ["https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription&Token=t"]);
 });
