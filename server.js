@@ -3108,6 +3108,18 @@ async function getStoreConfigByDbName(dbName) {
   }, 300);
 }
 
+// Whole-cache operations (flush, clear by pattern, warm) affect every store,
+// so a store API key (public: it ships in storefront bundles) is not enough.
+// They need SEMANTIX_ADMIN_TOKEN in X-Admin-Token; without that env they are off.
+function requireAdmin(req, res, next) {
+  const expected = process.env.SEMANTIX_ADMIN_TOKEN || "";
+  const given = String(req.get("X-Admin-Token") || "");
+  const ok = expected.length >= 16 && given.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+  if (!ok) return res.status(403).json({ error: "Admin token required" });
+  next();
+}
+
 async function authenticate(req, res, next) {
   try {
     const apiKey = req.get("X-API-Key");
@@ -3230,10 +3242,7 @@ registerMessagingRoutes(app, { getDb: async name => (await getMongoClient()).db(
 
 // Apply authentication to all routes except test endpoints, health, cache management, and webhooks
 app.use((req, res, next) => {
-  if (req.path.startsWith('/test-') ||
-      req.path === '/health' ||
-      req.path === '/clear-cache' ||
-      req.path.startsWith('/cache/') ||
+  if (req.path === '/health' ||
       req.path.startsWith('/webhooks/') ||
       // Demo pages are plain HTML. A browser opening them can't send an
       // X-API-Key header, so gating them just makes it a 401. /demo/stores
@@ -18464,7 +18473,7 @@ app.post("/test-search-to-cart-flow", async (req, res) => {
    HEALTH CHECK ENDPOINT
 \* =========================================================== */
 
-app.get("/clear-cache", async (req, res) => {
+app.get("/clear-cache", requireAdmin, async (req, res) => {
   try {
     if (redisClient && redisReady) {
       await redisClient.flushAll();
@@ -18637,7 +18646,6 @@ app.get("/cache/stats", async (req, res) => {
         redis: {
           connected: false,
           ready: false,
-          url: process.env.REDIS_URL || 'redis://localhost:6379',
           message: 'Redis not connected'
         }
       });
@@ -18660,7 +18668,6 @@ app.get("/cache/stats", async (req, res) => {
       redis: {
         connected: true,
         ready: redisReady,
-        url: process.env.REDIS_URL || 'redis://localhost:6379',
         dbSize: dbSize,
         version: stats.redis_version,
         uptime: stats.uptime_in_seconds ? `${Math.floor(stats.uptime_in_seconds / 3600)}h ${Math.floor((stats.uptime_in_seconds % 3600) / 60)}m` : 'unknown',
@@ -18683,13 +18690,12 @@ app.get("/cache/stats", async (req, res) => {
       error: "Server error",
       message: error.message,
       redis: {
-        connected: redisReady,
-        url: process.env.REDIS_URL || 'redis://localhost:6379'
+        connected: redisReady
       }
     });
   }
 });
-app.post("/cache/clear", async (req, res) => {
+app.post("/cache/clear", requireAdmin, async (req, res) => {
   try {
     const { pattern } = req.body;
     
@@ -18748,7 +18754,7 @@ app.post("/cache/clear", async (req, res) => {
   }
 });
 
-app.post("/cache/warm", async (req, res) => {
+app.post("/cache/warm", requireAdmin, async (req, res) => {
   try {
     await warmCache();
     res.json({
@@ -18826,7 +18832,11 @@ app.get("/cache/keys", async (req, res) => {
 });
 */
 
-app.delete("/cache/key/:key", async (req, res) => {
+app.delete("/cache/key/:key", (req, res, next) => {
+  const ownKeys = new Set([`store-config:${req.get("X-API-Key") || ""}`, `store-config-db:${req.store?.dbName || ""}`]);
+  if (ownKeys.has(req.params.key)) return next();
+  return requireAdmin(req, res, next);
+}, async (req, res) => {
   try {
     const { key } = req.params;
     
@@ -18854,7 +18864,7 @@ app.delete("/cache/key/:key", async (req, res) => {
 });
 
 // New endpoint to clear cache by query
-app.post("/cache/clear-by-query", async (req, res) => {
+app.post("/cache/clear-by-query", requireAdmin, async (req, res) => {
   try {
     const { query, context } = req.body; // Context might be needed if it's part of the key
     if (!query) {
@@ -20297,7 +20307,7 @@ if (process.env.RENDER) {
 }
 const server = app.listen(PORT, async () => {
   console.log(`Server is running on port ${PORT}`);
-  console.log(`Redis URL: ${process.env.REDIS_URL || 'redis://localhost:6379'}`);
+  console.log(`Redis URL: ${String(process.env.REDIS_URL || 'redis://localhost:6379').replace(/\/\/[^@/]*@/, '//***@')}`);
   
   // Ensure critical MongoDB indexes exist at startup.
   //
@@ -22259,10 +22269,8 @@ app.get("/checkout-events", authenticate, async (req, res) => {
         created_at: c.created_at,
         total_price: c.total_price,
         items_count: c.line_items?.length || 0,
-        customer: c.customer ? {
-          email: c.customer.email,
-          name: `${c.customer.first_name || ''} ${c.customer.last_name || ''}`.trim()
-        } : null,
+        // No shopper e-mail/name here: the store API key ships in public storefront code.
+        has_customer: Boolean(c.customer),
         matched_clicks: c.matched_clicks || [],
         click_count: c.click_count || 0
       }))
