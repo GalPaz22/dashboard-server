@@ -28,8 +28,8 @@ export function cleanBeacon(raw) {
   if (!body || typeof body !== 'object') return null;
   const session = text(body.session_id, 80);
   const pv = id(body.pv);
-  // Garmin's plugin ids are sess-…, Mano Vino's tracker ids vis_… (the same ids its other events carry).
-  if (!/^(sess-[A-Za-z0-9-]{6,70}|vis_[A-Za-z0-9_-]{6,70})$/.test(session) || !pv) return null;
+  // Garmin's plugin ids are sess-…, Mano Vino's tracker ids vis_…, Beautics' plugin ids vis-… (the same ids their other events carry).
+  if (!/^(sess-[A-Za-z0-9-]{6,70}|vis_[A-Za-z0-9_-]{6,70}|vis-[A-Za-z0-9-]{8,70})$/.test(session) || !pv) return null;
   const page = body.page || {};
   const type = PAGE_TYPES.has(page.type) ? page.type : 'other';
   const product = page.product && id(page.product.id) ? {
@@ -147,8 +147,8 @@ export function tasteIncrements(signals, now = Date.now()) {
   return inc;
 }
 
-/** Stores that keep profiles: garmin and manoVino always, plus any in env PROFILE_TRACKING_STORES (comma-separated dbNames). */
-export const PROFILE_STORES_BUILT_IN = ['garmin', 'manoVino'];
+/** Stores that keep profiles: garmin, manoVino and Beautics always, plus any in env PROFILE_TRACKING_STORES (comma-separated dbNames). */
+export const PROFILE_STORES_BUILT_IN = ['garmin', 'manoVino', 'woo-beautics-shop-co-il'];
 export const profileStores = () => new Set([...PROFILE_STORES_BUILT_IN, ...String(process.env.PROFILE_TRACKING_STORES || '').split(',').map((s) => s.trim()).filter(Boolean)]);
 
 /** POST /profile/beacon. Write-only: the API key is public, so nothing is ever read back here. */

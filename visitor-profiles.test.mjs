@@ -138,3 +138,22 @@ test('Mano Vino beacons (vis_ ids) are kept, with no env needed', async () => {
   assert.equal(calls[0][0]._id, 'vis_1791097501952_t96wm8l1x');
   assert.equal(calls[0][1].$inc['categories.wines/israel.views'], 1);
 });
+
+test('Beautics beacons (vis- ids) are kept, with no env needed', async () => {
+  assert.ok(cleanBeacon({ ...base, session_id: 'vis-1791097501952-t96wm8l1x' }));
+  assert.equal(cleanBeacon({ ...base, session_id: 'vis-x' }), null);
+  const calls = [];
+  const collection = { createIndex: async () => {}, updateOne: async (...args) => calls.push(args) };
+  const app = express();
+  delete process.env.PROFILE_TRACKING_STORES;
+  mountVisitorProfiles(app, { express,
+    getStoreConfigByApiKey: async (key) => (key === 'bt' ? { dbName: 'woo-beautics-shop-co-il' } : null),
+    getMongoClient: async () => ({ db: () => ({ collection: () => collection }) }) });
+  const server = app.listen(0);
+  await fetch(`http://127.0.0.1:${server.address().port}/profile/beacon`, { method: 'POST', headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ ...base, key: 'bt', session_id: 'vis-1791097501952-t96wm8l1x', page: { type: 'product', path: '/product/gel', product: { id: '210633', name: 'לק ג׳ל', price: 39 } } }) });
+  await new Promise((r) => setTimeout(r, 50));
+  server.close();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0]._id, 'vis-1791097501952-t96wm8l1x');
+});
