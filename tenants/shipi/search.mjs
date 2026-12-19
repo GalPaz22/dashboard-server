@@ -5,6 +5,7 @@ import {createDraftRuntime} from './engine/runtime.mjs';
 import {processProduct,retiredRows} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
+import {orderResults} from './relevance.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -130,7 +131,9 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
   }
   // The dashboard's arrangement for this query (pins first, hidden products out) over the whole list, before it is saved
   // for paging. A failure keeps the engine's list.
-  if(typeof request.merchandise==='function'){try{attached=await request.merchandise(attached);}catch(e){metadata={...metadata,merchandiseError:e.message};}}
+  if(typeof request.merchandise==='function'){try{const engine=attached;attached=await request.merchandise(attached);
+   // The boost orders products inside a relevance level, not over it; colour variants are spread out (relevance.mjs).
+   if(!metadata.curatedFallback)attached=orderResults(attached,engine,request.query,r.metadata?.correction?.to);}catch(e){metadata={...metadata,merchandiseError:e.message};}}
   const result={...r,matches:attached,total:attached.length,nextCursor:null,metadata};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
