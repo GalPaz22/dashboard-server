@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
-import {cleanBeacon, profileWrites, mountVisitorProfiles} from './visitor-profiles.mjs';
+import {cleanBeacon, profileWrites, mountVisitorProfiles, profileStores} from './visitor-profiles.mjs';
 
 const base = { key: 'k', session_id: 'sess-1765000000000-abc123def', pv: 'pv1', first: true, ms: 42000, scroll: 80,
   page: { type: 'product', path: '/product/forerunner-170/', title: 'Forerunner 170', product: { id: '80949', name: 'Forerunner®170 – שחור/צהוב', price: 1499, in_stock: true }, categories: [{ slug: 'running.watches', name: 'שעוני ריצה' }] },
@@ -156,4 +156,9 @@ test('Beautics beacons (vis- ids) are kept, with no env needed', async () => {
   server.close();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0]._id, 'vis-1791097501952-t96wm8l1x');
+});
+
+test('Shipi beacons (vis-<uuid> ids) are on by default', () => {
+  assert.ok(profileStores().has('shipi'));
+  assert.ok(cleanBeacon({ ...base, session_id: 'vis-3f2b8c1e-9a4d-4e7b-8c21-5d6f0a1b2c3d' }));
 });
