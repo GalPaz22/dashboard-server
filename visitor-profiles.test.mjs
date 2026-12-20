@@ -160,5 +160,6 @@ test('Beautics beacons (vis- ids) are kept, with no env needed', async () => {
 
 test('Shipi beacons (vis-<uuid> ids) are on by default', () => {
   assert.ok(profileStores().has('shipi'));
+  assert.ok(profileStores().has('yashas-wood'));
   assert.ok(cleanBeacon({ ...base, session_id: 'vis-3f2b8c1e-9a4d-4e7b-8c21-5d6f0a1b2c3d' }));
 });
