@@ -46,3 +46,19 @@ test("shared phone: one SMS consent per number, and a revoke on the number wins"
   ]).people;
   assert.ok(revoked.every((p) => p.consent.sms.status === "revoked"));
 });
+
+test("linkNewSessions links only unlinked sessions, by e-mail then phone", async () => {
+  const { linkNewSessions } = await import("./import-flashy-customers.mjs");
+  const writes = {};
+  const coll = (name, rows) => ({
+    find: () => ({ sort: () => ({ limit: () => ({ toArray: async () => rows }) }), toArray: async () => rows }),
+    bulkWrite: async (ops) => { writes[name] = ops; },
+  });
+  const db = { collection: (n) => n === "session_identities"
+    ? coll(n, [{ _id: 1, session_id: "s1", email: "A@b.co" }, { _id: 2, session_id: "s2", phone: "050-111-1111" }, { _id: 3, session_id: "s3", email: "x@y.co" }])
+    : coll(n, [{ _id: "flashy:1", email: "a@b.co", rfm: { segment: "champions" } }, { _id: "flashy:2", phone: "0501111111" }]) };
+  const r = await linkNewSessions(db);
+  assert.deepEqual(r, { checked: 3, linked: 2 });
+  assert.equal(writes.session_identities[0].updateOne.update.$set.crm.segment, "champions");
+  assert.equal(writes.session_identities[1].updateOne.update.$set.crm_matched_by, "phone");
+});

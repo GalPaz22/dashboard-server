@@ -50,6 +50,7 @@ import {createSemantixTenants} from './tenants/semantix-registry.mjs';
 import {createV2SearchLogger} from './search-logging.mjs';
 import {createLearnedRewrites} from './learned-rewrites.mjs';
 import {startRestockWatch} from './restock-watch.mjs';
+import {startCrmLink} from './messaging/import-flashy-customers.mjs';
 import {startMessaging, registerMessagingRoutes} from './messaging/index.mjs';
 import {startEnrichMissing} from './enrich-missing.mjs';
 const semantixTenants=createSemantixTenants({getDb:async name=>(await getMongoClient()).db(name),merchandise:merchandiseV2});
@@ -20513,6 +20514,13 @@ const server = app.listen(PORT, async () => {
     getDb: async name => (await getMongoClient()).db(name),
     productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
       .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products',
+  });
+
+  // Daily: newly identified sessions → the customer imported from the store's mailing tool (crm_contacts).
+  // CRM_LINK_STORES overrides the list; empty string turns it off.
+  startCrmLink({
+    stores: process.env.CRM_LINK_STORES ?? 'manoVino',
+    getDb: async name => (await getMongoClient()).db(name),
   });
 
   // Abandoned-cart e-mail + SMS (messaging/). Off unless MESSAGING_STORES lists databases; sends only for MESSAGING_LIVE.

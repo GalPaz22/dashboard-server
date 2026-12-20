@@ -173,6 +173,52 @@ export async function linkSessions(db, { apply = false, now = new Date(), crm: g
   return counts;
 }
 
+/**
+ * Daily: sessions identified since the last link (no crm_contact_id yet) → their customer, by e-mail then phone.
+ * Light on memory: reads only the new identities and the customers they name. Idempotent (safe on two instances).
+ */
+export async function linkNewSessions(db, { now = new Date(), limit = 5000 } = {}) {
+  const identities = await db.collection("session_identities").find({ crm_contact_id: { $exists: false } },
+    { projection: { session_id: 1, email: 1, phone: 1, order_ids: 1, updated_at: 1 } }).sort({ _id: -1 }).limit(limit).toArray();
+  const result = { checked: identities.length, linked: 0 };
+  if (!identities.length) return result;
+  const emails = [...new Set(identities.map((s) => normalizeEmail(s.email)).filter(Boolean))];
+  const phones = [...new Set(identities.map((s) => normalizePhone(s.phone)).filter(Boolean))];
+  const docs = await db.collection(CRM).find({ $or: [{ email: { $in: emails } }, { phone: { $in: phones } }] },
+    { projection: { email: 1, phone: 1, rfm: 1, "purchases.total": 1, "purchases.offline": 1, "purchases.spent": 1, "purchases.last_at": 1, favorite: 1, city: 1, loyalty: 1, consent: 1 } }).toArray();
+  const byEmail = new Map(), byPhone = new Map();
+  for (const c of docs) { if (c.email) byEmail.set(c.email, c); if (c.phone && (!byPhone.has(c.phone) || !c.email)) byPhone.set(c.phone, c); }
+  const idOps = [], crmOps = [];
+  for (const s of identities) {
+    const e = normalizeEmail(s.email), p = normalizePhone(s.phone);
+    const c = (e && byEmail.get(e)) || (p && byPhone.get(p));
+    if (!c) continue;
+    const by = e && byEmail.get(e) ? "email" : "phone";
+    idOps.push({ updateOne: { filter: { _id: s._id }, update: { $set: { crm_contact_id: c._id, crm: summary(c), crm_matched_by: by, crm_linked_at: now } } } });
+    crmOps.push({ updateOne: { filter: { _id: c._id }, update: { $addToSet: { session_ids: s.session_id, order_ids: { $each: (s.order_ids || []).map(String) }, matched_by: by }, $max: { last_session_at: s.updated_at || now }, $set: { linked_at: now } } } });
+  }
+  if (idOps.length) { await db.collection("session_identities").bulkWrite(idOps, { ordered: false }); await db.collection(CRM).bulkWrite(crmOps, { ordered: false }); }
+  result.linked = idOps.length;
+  return result;
+}
+
+/** Runs linkNewSessions once a day for the stores listed (comma-separated). */
+export function startCrmLink({ stores, getDb, intervalMs = 24 * 60 * 60e3, firstDelayMs = 10 * 60e3, log = console } = {}) {
+  const list = String(stores || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!list.length) return null;
+  let timer, stopped = false;
+  const later = (ms) => { if (!stopped) { timer = setTimeout(pass, ms); timer.unref?.(); } };
+  async function pass() {
+    for (const store of list) {
+      try { log.log(`[CRM-LINK] ${store}: ${JSON.stringify(await linkNewSessions(await getDb(store)))}`); }
+      catch (error) { log.error(`[CRM-LINK] ${store}: ${error.message}`); }
+    }
+    later(intervalMs);
+  }
+  later(firstDelayMs);
+  return () => { stopped = true; clearTimeout(timer); };
+}
+
 export async function importExport(db, rows, { file, apply = false, now = new Date() } = {}) {
   const docs = rows.map((r) => crmDocument(r, { file, now })).filter(Boolean);
   const counts = { rows: rows.length, docs: docs.length, withEmail: docs.filter((d) => d.email).length, withPhone: docs.filter((d) => d.phone).length,
