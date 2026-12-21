@@ -16,8 +16,11 @@ import { CAMPAIGN_RULES, registerCampaignRoutes, runCampaigns } from "./campaign
 import { registerSesFeedback } from "./ses-feedback.mjs";
 import { CONTACTS, readUnsubscribeToken, revoke } from "./consent.mjs";
 import { sendersFromEnv } from "./providers.mjs";
-import { storeProfile } from "./stores.mjs";
+import { israelTime, storeProfile } from "./stores.mjs";
 import { trackedUrl } from "./templates.mjs";
+import { registerReviewRoutes, runReviewRequests } from "./reviews.mjs";
+import { israelDate, memberForPage, readMemberToken, runClub, saveBirthday } from "./club.mjs";
+import { memberPage } from "./club-templates.mjs";
 
 const list = (value) => String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -34,11 +37,13 @@ export function campaignRules(env) {
 }
 
 export function startMessaging({ env = process.env, getDb, productsCollection = async () => "products",
-  intervalMs = 10 * 60e3, firstDelayMs = 3 * 60e3, campaignIntervalMs = 60e3, log = console } = {}) {
+  intervalMs = 10 * 60e3, firstDelayMs = 3 * 60e3, campaignIntervalMs = 60e3, clubFromHour = 10, log = console } = {}) {
   const stores = list(env.MESSAGING_STORES);
   if (!stores.length) return null;
   const stopCampaigns = startCampaigns({ env, getDb, productsCollection, intervalMs: campaignIntervalMs, log });
   let timer, stopped = false;
+  // The club pass reads every customer (tens of thousands): once a day per instance, from clubFromHour Israel time.
+  const clubRanOn = new Map();
   const later = (ms) => { if (!stopped) { timer = setTimeout(pass, ms); timer.unref?.(); } };
   async function pass() {
     for (const name of stores) {
@@ -52,6 +57,17 @@ export function startMessaging({ env = process.env, getDb, productsCollection = 
         });
         const { wouldSend, ...counts } = result;
         log.log(`[MESSAGING] ${name} abandoned_cart: ${JSON.stringify(counts)}`);
+        if (store.club) {
+          const common = { store, live, senders: sendersFromEnv(env, { live, log }), secret: env.MESSAGING_SECRET || "dry-run",
+            baseUrl: env.MESSAGING_BASE_URL || "https://api.semantix-ai.com", productsCollection: await productsCollection(name), log };
+          const reviews = await runReviewRequests(await getDb(name), common);
+          if (reviews.orders) log.log(`[MESSAGING] ${name} review_request: ${JSON.stringify({ ...reviews, wouldSend: undefined })}`);
+          const today = israelDate(new Date());
+          if (clubRanOn.get(name) !== today && israelTime(new Date()).hour >= clubFromHour) {
+            clubRanOn.set(name, today);
+            log.log(`[MESSAGING] ${name} club: ${JSON.stringify(await runClub(await getDb(name), common))}`);
+          }
+        }
       } catch (error) {
         log.error(`[MESSAGING] ${name}: ${error.message}`);
       }
@@ -107,14 +123,33 @@ label{display:block;margin:12px 0 20px;font-size:15px}a{color:${store?.colorDark
 
 /**
  * Public routes: GET /m/c/:store/:id (cart link), GET+POST /m/u/:store/:token (unsubscribe), GET /m/l/:store/:id/:n
- * (campaign link), POST /m/ses (SES bounces and complaints, signed by SNS); and the campaigns admin API under /m/admin/:store/ (campaigns.mjs; X-Semantix-Admin only).
+ * (campaign link), POST /m/ses (SES bounces and complaints, signed by SNS), reviews (reviews.mjs: /m/r, /m/reviews), the
+ * member page GET+POST /m/club/:store/:token; and the campaigns admin API under /m/admin/:store/ (campaigns.mjs; X-Semantix-Admin only).
  */
 export function registerMessagingRoutes(app, { getDb, formParser = (req, res, next) => next(), env = process.env, log = console,
-  productsCollection = async () => "products", senders = null, now = undefined, textParser = undefined, fetchCert = undefined }) {
+  productsCollection = async () => "products", senders = null, now = undefined, textParser = undefined, fetchCert = undefined, reviewParser = null }) {
   const allowed = new Set(list(env.MESSAGING_STORES));
   const known = (name) => allowed.has(name) && storeProfile(name);
   const testSends = new Set(list(env.MESSAGING_TEST_SENDS));
   registerSesFeedback(app, { getDb, env, log, bodyParser: textParser, fetchCert, now });
+  registerReviewRoutes(app, { getDb, env, log, known, formParser: reviewParser || formParser, productsCollection, now: typeof now === "function" ? now : () => (now ? new Date(now) : new Date()) });
+  // Member page: tier, progress, perks, birthday. Linked from every club e-mail.
+  const memberRoute = async (req, res) => {
+    const store = known(req.params.store);
+    const contactId = store?.club && readMemberToken(env.MESSAGING_SECRET || "dry-run", req.params.token);
+    if (!contactId) return res.status(404).send(memberPage({ store, invalid: true }));
+    const db = await getDb(store.dbName);
+    let member = await memberForPage(db, contactId, { store });
+    if (!member) return res.status(404).send(memberPage({ store, invalid: true }));
+    let saved = null;
+    if (req.method === "POST") {
+      saved = await saveBirthday(db, member, req.body || {});
+      if (saved) member = await memberForPage(db, contactId, { store });
+    }
+    res.set("Cache-Control", "no-store").send(memberPage({ store, member, saved }));
+  };
+  app.get("/m/club/:store/:token", (req, res) => memberRoute(req, res).catch((e) => { log.error(`[MESSAGING] member page: ${e.message}`); res.status(500).end(); }));
+  app.post("/m/club/:store/:token", formParser, (req, res) => memberRoute(req, res).catch((e) => { log.error(`[MESSAGING] member page: ${e.message}`); res.status(500).end(); }));
   registerCampaignRoutes(app, { getDb, env, log, productsCollection, known, now, isLive: (name) => liveState(env, name, storeProfile(name)),
     // Test messages go out for real in a live store, or one listed in MESSAGING_TEST_SENDS; otherwise they are only logged.
     senders: senders || ((store) => sendersFromEnv(env, { live: liveState(env, store.dbName, store) || testSends.has(store.dbName), log })) });

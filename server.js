@@ -3238,6 +3238,7 @@ app.get("/cdn/semantix-powered-by.js", (req, res) => {
 // Store messaging pages a shopper opens from an e-mail or SMS (cart link, unsubscribe, campaign links): public, before
 // authentication. The campaigns admin API (/m/admin/...) checks SEMANTIX_ADMIN_TOKEN itself; /m/ses checks Amazon's signature.
 registerMessagingRoutes(app, { getDb: async name => (await getMongoClient()).db(name), formParser: express.urlencoded({ extended: false, limit: '4kb' }),
+  reviewParser: express.urlencoded({ extended: false, limit: '32kb' }), // a review form carries text for up to 8 products
   textParser: express.text({ type: 'text/plain', limit: '256kb' }), // SNS posts its JSON as text/plain
   productsCollection: async name => (await (await getMongoClient()).db('users').collection('users')
     .findOne({ dbName: name, 'collections.products': { $type: 'string' } }, { projection: { 'collections.products': 1 } }))?.collections.products || 'products' });

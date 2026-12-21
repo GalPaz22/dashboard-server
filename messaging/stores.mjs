@@ -13,6 +13,26 @@ export const STORES = {
     smsSource: "ManoVino",
     // Shabbat and late hours: no SMS. Times are Israel time.
     quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
+    // Club layer over the store's getmood club (punch card + points stay there). approved: false until the store agrees
+    // to the tiers and perks below; until then club messages are a dry run even when the store is live.
+    club: {
+      approved: false,
+      tiers: [
+        { id: "friend", name: "חברי מועדון", min: 0 },
+        { id: "lover", name: "אוהבי יין", min: 1500 },      // ~5,300 customers by lifetime spend (Flashy export 20.12)
+        { id: "connoisseur", name: "מביני עניין", min: 5000 }, // ~1,050
+      ],
+      // Draft perks, to be agreed with the store.
+      perks: {
+        friend: ["כרטיסיית ניקובים ונקודה על כל ₪99.9, כמו תמיד", "מתנה ביום ההולדת"],
+        lover: ["כרטיסיית ניקובים ונקודה על כל ₪99.9, כמו תמיד", "מתנה ביום ההולדת", "גישה מוקדמת למבצעים", "הזמנה לערבי טעימות"],
+        connoisseur: ["כרטיסיית ניקובים ונקודה על כל ₪99.9, כמו תמיד", "מתנה ביום ההולדת", "גישה מוקדמת למבצעים", "הזמנה לערבי טעימות", "בקבוקים נדירים לפני כולם", "ייעוץ אישי מהסומלייה"],
+      },
+      // Birthday codes are made in getmood by the store: { all: "CODE" } or per tier id. None → no birthday e-mail.
+      coupons: { birthday: null },
+      accountUrl: "https://www.manovino.co.il/members-club",
+      reviewModeration: "auto", // verified buyers: published at once, unless the text has a link, phone or e-mail
+    },
   },
   // Beautics (WooCommerce). Carts and consent come from the semantix-beautics plugin (1.19.0+): checkout_contact while
   // the shopper types, marketing_consent on checkout_contact and on the order. The cart link lands on the site with
