@@ -31,10 +31,16 @@ export function createTenantRoutes({getDb,merchandise=null,search=createTenantSe
   // A query the module has nothing for, or any failure, falls through to the existing autocomplete.
   async autocomplete(req,res,next){if(!mine(req)||!enabled(req)||typeof search.suggest!=='function')return next();
    const query=typeof req.query.query==='string'?req.query.query.trim():'';if(query.length<2||query.length>300)return next();
-   try{const db=await getDb(manifest.dbName),r=await search.suggest({collection:db.collection(req.store.products||manifest.collection||'products'),moduleStore:db.collection('semantix_module'),query,limit:Math.min(Math.max(parseInt(req.query.limit,10)||8,1),24)});
-    if(!r.matches.length)return next();
+   try{
+    const db=await getDb(manifest.dbName),limit=Math.min(Math.max(parseInt(req.query.limit,10)||8,1),24);
+    // Leave room to backfill exclusions without expanding per-code SKU lookups.
+    const pool=merchandise&&!/\d/.test(query)?50:limit;
+    const r=await search.suggest({collection:db.collection(req.store.products||manifest.collection||'products'),moduleStore:db.collection('semantix_module'),query,limit:pool});
+    // Saved layouts may add catalog products even when the index found none.
+    const matches=merchandise?await merchandise(req,r.matches):r.matches;
+    if(!matches.length&&!r.matches.length)return next();
     res.setHeader('X-Semantix-Tenant',manifest.slug+'@'+(r.revision??manifest.revision));onServed();
-    return res.json(r.matches.map(p=>{const {description,specifications,provenance,issues,badgeCandidates,...rest}=p,name=p.title??p.name;return {...rest,suggestion:name,name,source:'products',author:specifications?.author||rest.author||''};}));}
+    return res.json(matches.slice(0,limit).map(p=>{const {description,specifications,provenance,issues,badgeCandidates,...rest}=p,name=p.title??p.name;return {...rest,suggestion:name,name,source:'products',author:specifications?.author||rest.author||''};}));}
    catch(error){console.error('[SEMANTIX '+manifest.slug+'] autocomplete',error.message);if(onError)onError(error);return next();}
   },
   // Our own paging tokens are always served while the module is loaded, even if it was just switched off.
