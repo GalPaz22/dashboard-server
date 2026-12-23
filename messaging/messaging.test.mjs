@@ -913,3 +913,34 @@ test("each store sends only from its own domain", () => {
   assert.equal(emailSender(storeProfile("woo-beautics-shop-co-il"), { MESSAGING_EMAIL_FROM: "shop@manovino.co.il" }), null);
   assert.equal(fromHeader("a@b.co", "העץ"), `=?UTF-8?B?${Buffer.from("העץ").toString("base64")}?= <a@b.co>`);
 });
+
+test("Yasha: the plugin's checkout_contact becomes one abandoned-cart e-mail, no SMS step, from the store's own words", async () => {
+  const line = { product_id: "8652", cart_id: "8653", product_name: "מגדל למידה", quantity: 1, price: 590 };
+  const contact = (extra = {}) => ({ event_type: "checkout_contact", session_id: "vis-yasha-0001", timestamp: iso(0), products: [line],
+    customer: { email: "dana@example.com", phone: "0521112233", first_name: "דנה" }, ...extra });
+  const products = [{ id: 8652, name: "מגדל למידה", price: 590, image: "https://yashas-wood.co.il/a.jpg", url: "https://yashas-wood.co.il/product/a", stockStatus: "instock" }];
+  const go = (db, s, minutes, live = true) => runAbandonedCart(db, { store: wood, senders: s, secret: SECRET, baseUrl: BASE, live, now: at(minutes) });
+  const consent = { email: true, sms: true, text: "אני מאשרת קבלת דיוור במייל/sms", at: iso(0) };
+
+  const db = fakeDb({ tracking_events: [contact({ marketing_consent: consent })], products });
+  const mails = [], texts = [];
+  const s = { email: async (m) => { mails.push(m); return { ok: true, id: "1" }; }, sms: async (m) => { texts.push(m); return { ok: true, id: "2" }; } };
+  await go(db, s, 70);
+  await go(db, s, 24 * 60);
+  assert.equal(mails.length, 1);
+  assert.equal(texts.length, 0);
+  assert.match(mails[0].subject, /^פרסומת: .*העץ של יאשה/);
+  assert.equal(db.data[MESSAGES].length, 1);
+  assert.equal(db.data[MESSAGES][0].items[0].cart_id, "8653");
+
+  // No box ticked: nothing goes out.
+  const none = fakeDb({ tracking_events: [contact()], products });
+  const before = mails.length;
+  await go(none, s, 70);
+  assert.equal(mails.length, before);
+  // Dry run: counted, not sent or written.
+  const dry = fakeDb({ tracking_events: [contact({ marketing_consent: consent })], products });
+  const r = await go(dry, s, 70, false);
+  assert.equal(r.wouldSendCount, 1);
+  assert.equal(mails.length, before);
+});

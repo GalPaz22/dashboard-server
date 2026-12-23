@@ -151,6 +151,8 @@ export async function runAbandonedCart(db, { store, senders, secret, baseUrl, li
   productsCollection = "products", rules = RULES, log = null, assumeConsent = false } = {}) {
   // assumeConsent: dry runs only, to size the flow before any consent list is imported.
   if (assumeConsent && live) throw new Error("assumeConsent is for dry runs");
+  // A store without an SMS sender name gets the e-mail step only.
+  if (!store.smsSource) rules = { ...rules, steps: rules.steps.filter((s) => s.channel !== "sms") };
   const nowMs = +now;
   const from = nowMs - rules.maxAgeMs - rules.capMs;
   const carts = (await readCarts(db, { from: nowMs - rules.maxAgeMs }))

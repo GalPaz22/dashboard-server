@@ -36,8 +36,8 @@ export const STORES = {
     },
     quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
   },
-  // Yasha's Wood (WooCommerce). Newsletters only: its plugin has no checkout contact or ?smx_cart= refill, so no
-  // abandoned cart. Customers come from the Flashy export (import-flashy-customers.mjs → crm_contacts).
+  // Yasha's Wood (WooCommerce). Newsletters, and abandoned carts by e-mail only (no smsSource): semantix-search
+  // 1.4+ sends checkout_contact with the consent ticked at the checkout and refills ?smx_cart=. Customers come from the Flashy export (import-flashy-customers.mjs → crm_contacts).
   "yashas-wood": {
     name: "העץ של יאשה",
     site: "https://yashas-wood.co.il",
@@ -47,12 +47,17 @@ export const STORES = {
     address: "המשביר 16, חולון",
     emailFrom: "shop@yashas-wood.co.il",
     emailReplyTo: "ya.artwork@gmail.com",
-    flows: ["campaign"],
+    flows: ["campaign", "abandoned_cart"],
     logo: { src: "https://yashas-wood.co.il/wp-content/uploads/2023/01/logo.png", width: 140 },
     color: "#96643c",
     colorDark: "#7a4f2d",
     smsSource: null,
-    copy: { help: "שאלה על מוצר? אנחנו כאן:", footer: null },
+    copy: {
+      subject: "פרסומת: המוצרים שבחרת עוד מחכים לך ב{store}",
+      intro: "שמרנו לך את מה שבחרת. ההזמנה עוד לא הושלמה, ואפשר להמשיך בדיוק מאיפה שעצרת.",
+      help: "שאלה על מוצר? אנחנו כאן:",
+      footer: null,
+    },
     personal: {
       minPrice: 25,
       oneOf: [/^(מיטה|מיטת|מערכת|גלריה|גלריית)(?![\u05d0-\u05ea])/, /^(מגדל|מגדלי) למידה/, /^(מזרן|מזרני)(?![\u05d0-\u05ea])/],
