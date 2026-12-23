@@ -839,3 +839,77 @@ test("SES feedback refuses unknown topics and bad signatures, and confirms its s
   }
   assert.deepEqual(visited, ["https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription&Token=t"]);
 });
+
+// ---- personal newsletters ----
+import { fillFields, greetingName, isPersonal, loadShop, loadPeople, pickProducts } from "./personal.mjs";
+import { emailSender } from "./stores.mjs";
+import { fromHeader } from "./providers.mjs";
+import { sendTest } from "./campaigns.mjs";
+
+const wood = storeProfile("yashas-wood");
+function woodShop() {
+  const product = (id, name, price, categories, extra = {}) => ({ id, name, price, categories, image: `https://yashas-wood.co.il/${id}.jpg`, url: `https://yashas-wood.co.il/product/${id}`, stockStatus: "instock", ...extra });
+  const order = (n, ids, extra = {}) => ({ event_type: "checkout_completed", order_id: String(n), session_id: `s${n}`, created_at: at(-6000 - n), line_items: ids.map((product_id) => ({ product_id })), ...extra });
+  const buyer = (email, products, extra = {}) => ({ email, first_name: "דנה", purchases: { total: 1, products, first_at: at(-90000), last_at: at(-90000) }, ...extra });
+  return fakeDb({
+    products: [product(1, "מיטת קומותיים", 3000, ["מיטות"]), product(2, "מיטת מעבר", 1500, ["מיטות"]), product(3, "מזרן", 500, ["מזרנים"]),
+      product(4, "פאזל", 60, ["פאזלים"]), product(5, "מגדל למידה", 600, ["מגדלים"]), product(6, "אזל", 90, ["פאזלים"], { stockStatus: "outofstock" }), product(7, "תוספת משלוח 69", 69, [])],
+    checkout_events: [order(1, [5]), order(2, [5, 7]), order(3, [4])],
+    crm_contacts: [buyer("bed@example.com", ["1"]), buyer("x@example.com", ["1", "3"]), buyer("y@example.com", ["1", "3"]), buyer("z@example.com", ["1", "2"]), buyer("w@example.com", ["1", "2"])],
+    session_identities: [], visitor_profiles: [], marketing_contacts: [],
+  });
+}
+
+test("personal fields: a name when it is one, the fallback or nothing otherwise", () => {
+  assert.equal(greetingName(" דנה כהן "), "דנה");
+  assert.equal(greetingName("test123"), null);
+  assert.equal(greetingName("050-1234567"), null);
+  assert.equal(fillFields("היי {first_name},", { first_name: "דנה" }), "היי דנה,");
+  assert.equal(fillFields("היי {first_name},", {}), "היי,");
+  assert.equal(fillFields("{first_name|היי}, בחרנו", {}), "היי, בחרנו");
+  assert.equal(isPersonal(newsletter()), false);
+  assert.equal(isPersonal(newsletter({ subject: "{first_name|היי}" })), true);
+});
+
+test("personal products: what goes with their purchase; no second bed, nothing owned, sold out or a shipping line", async () => {
+  const db = woodShop();
+  const shop = await loadShop(db, { rules: wood.personal, now: at(0) });
+  const people = await loadPeople(db, [{ _id: "p", email: "bed@example.com" }, { _id: "q", email: "new@example.com" }], { now: at(0) });
+  assert.equal(people.get("p").segment, "customer");
+  assert.equal(people.get("q").segment, "lead");
+  const picks = pickProducts(shop, people.get("p"), 4);
+  assert.deepEqual(picks.map((x) => x.product_id), ["3", "5", "4"]);
+  assert.equal(picks[0].reason, "הולך טוב עם מה שקנית");
+  assert.deepEqual(pickProducts(shop, people.get("q"), 2).map((x) => x.product_id), ["5", "4"]); // the store's best sellers
+});
+
+test("a personal newsletter: each contact gets their own products, links and opening; clicks lead to their own product", async () => {
+  const db = woodShop();
+  for (const email of ["bed@example.com", "new@example.com"]) await upsertContact(db, { email }, { consent: { email: true }, source: "test", now: at(-100) });
+  db.data[CAMPAIGNS] = [newsletter({ subject: "{first_name|היי}, בחרנו לך", blocks: [{ type: "personal_text", default: "כללי", variants: { customer: "תודה שקנית" } }, { type: "personal_products", title: "בשבילך", count: 1 }] })];
+  const s = senders();
+  const result = await sendCampaigns(db, s, 0, { store: wood });
+  assert.equal(result.sent, 2);
+  const [bed, fresh] = ["bed@example.com", "new@example.com"].map((to) => s.email.sent.find((m) => m.to === to));
+  assert.equal(bed.subject, "פרסומת: דנה, בחרנו לך");
+  assert.equal(fresh.subject, "פרסומת: היי, בחרנו לך");
+  assert.match(bed.html, /תודה שקנית/); assert.match(bed.html, />מזרן</);
+  assert.match(fresh.html, /כללי/); assert.match(fresh.html, />מגדל למידה</);
+  const links = db.data[MESSAGES].map((m) => m.links.find((l) => l.includes("/product/"))).sort();
+  assert.deepEqual(links, ["https://yashas-wood.co.il/product/3", "https://yashas-wood.co.il/product/5"]);
+});
+
+test("a personal test message works and stays marked as a test", async () => {
+  const db = woodShop(), s = senders();
+  const campaign = newsletter({ blocks: [{ type: "personal_products", count: 2 }] });
+  assert.equal((await sendTest(db, { campaign, to: "bed@example.com", store: wood, senders: s, secret: SECRET, baseUrl: BASE, now: at(0) })).ok, true);
+  assert.match(s.email.sent[0].subject, /^\[בדיקה\]/);
+  assert.match(s.email.sent[0].html, />מזרן</);
+});
+
+test("each store sends only from its own domain", () => {
+  assert.equal(emailSender(wood, { MESSAGING_EMAIL_FROM: "shop@manovino.co.il" }).from, "shop@yashas-wood.co.il");
+  assert.equal(emailSender(storeProfile("manoVino"), { MESSAGING_EMAIL_FROM: "מנו <shop@manovino.co.il>" }).from, "מנו <shop@manovino.co.il>");
+  assert.equal(emailSender(storeProfile("woo-beautics-shop-co-il"), { MESSAGING_EMAIL_FROM: "shop@manovino.co.il" }), null);
+  assert.equal(fromHeader("a@b.co", "העץ"), `=?UTF-8?B?${Buffer.from("העץ").toString("base64")}?= <a@b.co>`);
+});

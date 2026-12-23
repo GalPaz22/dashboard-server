@@ -2,6 +2,7 @@
 // (Signature V4), 019 takes plain JSON. Each sender returns {ok, id} or {ok:false, error, permanent}.
 // A "log" sender stands in for both while a store is in dry run: it sends nothing and says what it would have sent.
 import crypto from "node:crypto";
+import { emailSender } from "./stores.mjs";
 
 const sha256 = (data) => crypto.createHash("sha256").update(data, "utf8").digest("hex");
 const hmac = (key, data) => crypto.createHmac("sha256", key).update(data, "utf8").digest();
@@ -29,6 +30,12 @@ export function signV4({ method, url, headers = {}, body = "", region, service, 
     [region, service].reduce((k, part) => hmac(k, part), hmac("AWS4" + secretAccessKey, day)));
   const signature = crypto.createHmac("sha256", key).update(toSign, "utf8").digest("hex");
   return { ...all, authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${names.join(";")}, Signature=${signature}` };
+}
+
+/** "Name <address>", the name encoded when it is not plain English letters (RFC 2047). */
+export function fromHeader(address, name) {
+  if (!name || address.includes("<")) return address;
+  return /^[\w .-]+$/.test(name) ? `${name} <${address}>` : `=?UTF-8?B?${Buffer.from(name, "utf8").toString("base64")}?= <${address}>`;
 }
 
 /** E-mail through SES v2. config: {region, accessKeyId, secretAccessKey, from, replyTo, configurationSet}. */
@@ -163,10 +170,12 @@ export function logSender(channel, log = null) {
 }
 
 /** The senders a store uses, from the environment. Missing credentials leave that channel on the log sender. */
-export function sendersFromEnv(env = process.env, { live = false, log = console } = {}) {
-  const email = live && env.SES_ACCESS_KEY_ID
+export function sendersFromEnv(env = process.env, { live = false, log = console, store = null } = {}) {
+  const sender = store ? emailSender(store, env) : { from: env.MESSAGING_EMAIL_FROM, replyTo: env.MESSAGING_EMAIL_REPLY_TO };
+  const email = live && env.SES_ACCESS_KEY_ID && !sender ? async () => ({ ok: false, permanent: false, error: "no sender address on the store's domain" })
+    : live && env.SES_ACCESS_KEY_ID
     ? sesSender({ region: env.SES_REGION || "eu-west-1", accessKeyId: env.SES_ACCESS_KEY_ID, secretAccessKey: env.SES_SECRET_ACCESS_KEY,
-      from: env.MESSAGING_EMAIL_FROM, replyTo: env.MESSAGING_EMAIL_REPLY_TO, configurationSet: env.SES_CONFIGURATION_SET })
+      from: fromHeader(sender.from || "", sender.name), replyTo: sender.replyTo, configurationSet: env.SES_CONFIGURATION_SET })
     : logSender("email", log);
   // SMS_PROVIDER picks the gateway: "flashy" (default while Mano Vino's sender name lives there) or "019".
   const provider = env.SMS_PROVIDER || (env.FLASHY_API_KEY ? "flashy" : "019");

@@ -36,6 +36,32 @@ export const STORES = {
     },
     quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
   },
+  // Yasha's Wood (WooCommerce). Newsletters only: its plugin has no checkout contact or ?smx_cart= refill, so no
+  // abandoned cart. Customers come from the Flashy export (import-flashy-customers.mjs → crm_contacts).
+  "yashas-wood": {
+    name: "העץ של יאשה",
+    site: "https://yashas-wood.co.il",
+    checkoutUrl: "https://yashas-wood.co.il/checkout/",
+    contactEmail: "ya.artwork@gmail.com",
+    contactPhone: "052-391-7777",
+    address: "המשביר 16, חולון",
+    emailFrom: "shop@yashas-wood.co.il",
+    emailReplyTo: "ya.artwork@gmail.com",
+    flows: ["campaign"],
+    logo: { src: "https://yashas-wood.co.il/wp-content/uploads/2023/01/logo.png", width: 140 },
+    color: "#96643c",
+    colorDark: "#7a4f2d",
+    smsSource: null,
+    copy: { help: "שאלה על מוצר? אנחנו כאן:", footer: null },
+    personal: {
+      minPrice: 25,
+      oneOf: [/^(מיטה|מיטת|מערכת|גלריה|גלריית)(?![\u05d0-\u05ea])/, /^(מגדל|מגדלי) למידה/, /^(מזרן|מזרני)(?![\u05d0-\u05ea])/],
+      skipProducts: /תוספת|תוספות|משלוח|gift ?card|כרטיס מתנה|מותאמים|תשלום/i,
+      // Shelves of the site, not kinds of product.
+      skipCategories: /^(כללי|רבי מכר|מבצע|חדש|המומלצים|מתנות עד|עד \d|מחוץ לכל|November|Black|מציאון|מעצבים את)|sale/i,
+    },
+    quiet: { smsHours: [9, 20], emailHours: [8, 22], noSmsFrom: { day: 5, hour: 14 }, noSmsUntil: { day: 6, hour: 20 } },
+  },
 };
 
 export function storeProfile(dbName) {
@@ -43,6 +69,20 @@ export function storeProfile(dbName) {
   if (!profile) return null;
   const missing = ["name", "site", "contactEmail", "address"].filter((k) => !profile[k]);
   return { ...profile, dbName, readyForLive: missing.length === 0, missing };
+}
+
+/** Whether the store uses this flow; a profile without `flows` uses them all. */
+export const usesFlow = (profile, flow) => !profile.flows || profile.flows.includes(flow);
+
+/**
+ * The address the store's e-mail comes from: its own, else MESSAGING_EMAIL_FROM when that is on the store's domain.
+ * One store's mail never goes out under another's address: null when neither fits.
+ */
+export function emailSender(profile, env = {}) {
+  const domain = new URL(profile.site).hostname.replace(/^www\./, "");
+  const own = (address) => { const host = String(address || "").replace(/^.*<|>.*$/g, "").split("@")[1]?.toLowerCase(); return !!host && (host === domain || host.endsWith("." + domain)); };
+  if (profile.emailFrom) return own(profile.emailFrom) ? { from: profile.emailFrom, name: profile.name, replyTo: profile.emailReplyTo || profile.contactEmail } : null;
+  return own(env.MESSAGING_EMAIL_FROM) ? { from: env.MESSAGING_EMAIL_FROM, name: null, replyTo: env.MESSAGING_EMAIL_REPLY_TO } : null;
 }
 
 /** Hour and weekday (0 = Sunday) in Israel. */

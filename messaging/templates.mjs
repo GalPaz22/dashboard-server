@@ -140,7 +140,8 @@ export function campaignEmail({ store, campaign, products = new Map(), href = (u
             <a href="${esc(href(i.url))}" style="color:#222;text-decoration:none">
               ${i.image ? `<img src="${esc(i.image)}" alt="" width="220" style="display:block;width:100%;max-width:220px;height:auto;margin:0 auto 8px;border:0">` : ""}
               <div style="font-size:14px;line-height:1.4;font-weight:bold">${esc(plainName(i.name))}</div>
-              <div style="font-size:14px;color:#555;margin-top:4px">${money(i.price)}</div>
+              <div style="font-size:14px;color:#555;margin-top:4px">${money(i.price)}</div>${i.reason ? `
+              <div style="font-size:12px;color:${store.colorDark};margin-top:4px">${esc(i.reason)}</div>` : ""}
             </a></td>`;
       });
       textLines.push("");
@@ -164,7 +165,8 @@ export function campaignEmail({ store, campaign, products = new Map(), href = (u
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f2ef">
     <tr><td align="center" style="padding:24px 12px">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:8px;overflow:hidden;text-align:right">
-        <tr><td style="background:${store.color};padding:20px 24px;font-size:22px;font-weight:bold"><a href="${esc(href(store.site))}" style="color:${onColor};text-decoration:none">${esc(store.name)}</a></td></tr>
+        ${store.logo ? `<tr><td align="center" style="padding:20px 24px 12px;border-bottom:3px solid ${store.color}"><a href="${esc(href(store.site))}"><img src="${esc(store.logo.src)}" alt="${esc(store.name)}" width="${store.logo.width}" style="display:block;width:${store.logo.width}px;height:auto;border:0"></a></td></tr>`
+    : `<tr><td style="background:${store.color};padding:20px 24px;font-size:22px;font-weight:bold"><a href="${esc(href(store.site))}" style="color:${onColor};text-decoration:none">${esc(store.name)}</a></td></tr>`}
         ${body}
         <tr><td style="padding:16px 24px 24px;font-size:14px;color:#555;line-height:1.6">
           ${store.contactEmail ? `${esc(copy.help)} <a href="mailto:${esc(store.contactEmail)}" style="color:${store.colorDark}">${esc(store.contactEmail)}</a>` : ""}${store.contactPhone ? ` · ${esc(store.contactPhone)}` : ""}

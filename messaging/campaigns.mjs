@@ -16,12 +16,15 @@
 //   GET  /m/admin/:store/campaigns/:id                → {campaign, stats}
 //   PUT  /m/admin/:store/campaigns/:id                body: fields to change (draft only, else 409) → {campaign, unmatched}
 //   GET  /m/admin/:store/campaigns/:id/preview        → {counts (who would get it now), subject, html, text, missing}
+//   POST /m/admin/:store/campaigns/:id/preview        body: {email} → the message as this customer would get it: {subject, html, text, segment, known}
 //   POST /m/admin/:store/campaigns/:id/test           body: {to: e-mail or phone} → {ok, dry, error?, subject?}
 //   POST /m/admin/:store/campaigns/:id/schedule       body: {send_at?: ISO, default now} → {campaign, live, missing}
 //   POST /m/admin/:store/campaigns/:id/unschedule     → {campaign}  (scheduled → draft)
 //   POST /m/admin/:store/campaigns/:id/cancel         → {campaign}  (scheduled | sending → cancelled; sent stays sent)
 // Campaign fields: {name, channel, subject, preheader, blocks: [{type:"heading"|"text", text} | {type:"image", src, url?, alt?}
-//   | {type:"products", title?, ids: [product id]} | {type:"button", text, url}], sms_text ("{link}" marks the link),
+//   | {type:"products", title?, ids: [product id]} | {type:"button", text, url}
+//   | {type:"personal_text", default, variants: {cart|lapsed|returning|customer|lead: text}} | {type:"personal_products", title?, count}],
+//   (personal blocks and {first_name|fallback} fields: personal.mjs), sms_text ("{link}" marks the link),
 //   sms_url, utm_campaign, audience: {type:"all"} | {type:"contacts", contact_ids?, emails?, phones?, label?}}
 //   (emails / phones are matched to contacts when saved; the ones without a contact come back in `unmatched`).
 // Stats: {recipients, sent, failed, unknown (claimed, never confirmed), dry, bounces (permanent), complaints, clicks, clickers, unsubscribes,
@@ -34,6 +37,7 @@ import { CONTACTS, findContact, mayMarket, normalizeEmail, normalizePhone, unsub
 import { MESSAGES, currentItems, ensureMessageIndexes, unsubscribeLink } from "./abandoned-cart.mjs";
 import { inSendWindow } from "./stores.mjs";
 import { campaignEmail, campaignSms, trackedUrl } from "./templates.mjs";
+import { PERSONAL, SEGMENTS, isPersonal, loadPeople, loadShop, personalize } from "./personal.mjs";
 
 export const CAMPAIGNS = "marketing_campaigns";
 export const CAMPAIGN_FLOW = "campaign";
@@ -88,6 +92,12 @@ export function cleanCampaign(input = {}) {
         if (!str(b.text, 80)) errors.push(`${where}: text is required`);
         return { type: "button", text: str(b.text, 80), url };
       }
+      if (b?.type === "personal_text") {
+        const variants = Object.fromEntries(SEGMENTS.map((k) => [k, str(b.variants?.[k], 4000)]).filter(([, v]) => v));
+        if (!str(b.default, 4000)) errors.push(`${where}: default is required`);
+        return { type: "personal_text", default: str(b.default, 4000), variants };
+      }
+      if (b?.type === "personal_products") return { type: "personal_products", title: str(b.title, 200), count: Math.min(PERSONAL.maxCount, Math.max(1, Math.round(Number(b.count)) || 4)) };
       errors.push(`${where}: unknown type`);
       return null;
     });
@@ -148,6 +158,14 @@ export function campaignLinks(store, campaign, products) {
   campaignEmail({ store, campaign, products: new Map(products.map((p) => [p.product_id, p])),
     href: (url) => { if (!links.includes(url)) links.push(url); return url; }, unsubscribeUrl: "" });
   return links;
+}
+
+/** This contact's own version of a personal campaign: {campaign, products, links}; a plain campaign comes back as it is. */
+export function forContact({ store, campaign, products, links, person = null, shop = null }) {
+  if (!shop) return { campaign, products, links, personal: false };
+  const own = personalize(campaign, person, shop, new Map(products.map((p) => [p.product_id, p])));
+  const items = [...own.products.values()];
+  return { campaign: own.campaign, products: items, links: campaignLinks(store, own.campaign, items), personal: true };
 }
 
 export const linkUrl = (base, store, messageId, n) => `${base}/m/l/${store}/${messageId}/${n}`;
@@ -246,7 +264,7 @@ export async function runCampaigns(db, { store, senders, secret, baseUrl, live =
   }
   for (const c of await campaigns.find({ status: "sending" }, { projection: { _id: 1 } }).toArray()) {
     if (shouldStop()) break;
-    const result = await workCampaign(db, c._id, { store, senders, secret, baseUrl, clock, rules, log, sleep, shouldStop, owner });
+    const result = await workCampaign(db, c._id, { store, senders, secret, baseUrl, clock, rules, log, sleep, shouldStop, owner, productsCollection });
     if (!result) continue;
     summary.worked++;
     summary.sent += result.sent;
@@ -257,7 +275,7 @@ export async function runCampaigns(db, { store, senders, secret, baseUrl, live =
   return summary;
 }
 
-async function workCampaign(db, campaignId, { store, senders, secret, baseUrl, clock, rules, log, sleep, shouldStop, owner }) {
+async function workCampaign(db, campaignId, { store, senders, secret, baseUrl, clock, rules, log, sleep, shouldStop, owner, productsCollection }) {
   const campaigns = db.collection(CAMPAIGNS), messages = db.collection(MESSAGES);
   const t0 = clock();
   const leased = await campaigns.findOneAndUpdate(
@@ -266,6 +284,7 @@ async function workCampaign(db, campaignId, { store, senders, secret, baseUrl, c
   if (!leased) return null; // the other instance is on it
   const result = { sent: 0, failed: 0, quiet: false, finished: false };
   const channel = leased.channel;
+  let shop = null; // personal campaigns: the catalogue and what is bought with what, read once per pass
   const rate = Math.max(1, rules.rate[channel] || 1);
   let groupAt = 0; // when the last group of `rate` messages began, across batches
   for (;;) {
@@ -298,13 +317,15 @@ async function workCampaign(db, campaignId, { store, senders, secret, baseUrl, c
       if (next.done) { if (next.done === "alreadySent" && !progress.round) inc.alreadySent++; continue; }
       todo.push({ contact, attempt: next.attempt });
     }
+    if (todo.length && isPersonal(campaign)) shop ||= await loadShop(db, { productsCollection, rules: store.personal, now: t });
+    const people = shop ? await loadPeople(db, todo.map((x) => x.contact), { now: t }) : new Map();
     // `rate` messages at a time, each group taking at least a second.
     for (let k = 0; k < todo.length; k += rate) {
       const left = 1000 - (Date.now() - groupAt);
       if (left > 0) await sleep(left);
       groupAt = Date.now();
       await Promise.all(todo.slice(k, k + rate).map(async ({ contact, attempt }) => {
-        const ok = await sendOne(db, { campaign, contact, attempt, store, senders, secret, baseUrl, clock, log });
+        const ok = await sendOne(db, { campaign, contact, attempt, store, senders, secret, baseUrl, clock, log, shop, person: people.get(String(contact._id)) });
         if (ok === true) inc.sent++; else if (ok === false) inc.failed++;
       }));
     }
@@ -317,18 +338,21 @@ async function workCampaign(db, campaignId, { store, senders, secret, baseUrl, c
 }
 
 /** true sent, false failed, null not ours (another instance claimed this contact first). */
-async function sendOne(db, { campaign, contact, attempt, store, senders, secret, baseUrl, clock, log }) {
+async function sendOne(db, { campaign, contact, attempt, store, senders, secret, baseUrl, clock, log, shop, person }) {
   const messages = db.collection(MESSAGES);
   const messageId = new ObjectId();
+  const own = forContact({ store, campaign, products: campaign.frozen?.products || [], links: campaign.frozen?.links || [], person, shop });
   try {
+    // A personal message keeps its own links: the campaign's frozen list is not what this contact got.
     await messages.insertOne({ _id: messageId, flow: CAMPAIGN_FLOW, campaign_id: campaign._id, channel: campaign.channel,
+      ...(own.personal ? { links: own.links, segment: person?.segment || "unknown" } : {}),
       contact_id: contact._id, status: "sending", attempts: 0, created_at: clock(),
       claim_key: `${CAMPAIGN_FLOW}:${campaign._id}:${contact._id}:${attempt}` });
   } catch (error) {
     if (error.code === 11000) return null;
     throw error;
   }
-  const content = renderCampaign({ store, campaign, products: campaign.frozen?.products || [], links: campaign.frozen?.links || [],
+  const content = renderCampaign({ store, campaign: own.campaign, products: own.products, links: own.links,
     contact, messageId: messageId.toHexString(), baseUrl, secret });
   const result = await deliver(senders, { store, campaign, contact: { email: contact.email, phone: contact.phone }, content, ref: messageId.toHexString() });
   if (result.ok) {
@@ -355,18 +379,27 @@ async function hasRetryable(db, campaignId, rules) {
   return [...by.values()].some((rows) => !nextAttempt(rows, rules.maxAttempts).done);
 }
 
+/** The campaign as the customer with this e-mail would get it now (e-mail null: someone we know nothing about). */
+export async function campaignFor(db, { store, campaign, email = null, productsCollection = "products", now = new Date() }) {
+  const products = await campaignProducts(db, campaign, { productsCollection });
+  const links = campaignLinks(store, campaign, products);
+  if (!isPersonal(campaign)) return { ...forContact({ store, campaign, products, links }), person: null };
+  const shop = await loadShop(db, { productsCollection, rules: store.personal, now });
+  const person = email ? (await loadPeople(db, [{ _id: "one", email }], { now })).get("one") : null;
+  return { ...forContact({ store, campaign, products, links, person, shop }), person };
+}
+
 /** A test message to one address, outside the audience and the counts. */
 export async function sendTest(db, { campaign, to, store, senders, secret, baseUrl, productsCollection = "products", now }) {
   const clock = clockOf(now);
   const address = campaign.channel === "email" ? normalizeEmail(to) : normalizePhone(to);
   if (!address) return { ok: false, error: campaign.channel === "email" ? "not an e-mail address" : "not a phone number" };
-  const products = await campaignProducts(db, campaign, { productsCollection });
-  const links = campaignLinks(store, campaign, products);
   const contact = await findContact(db, campaign.channel === "email" ? { email: address } : { phone: address });
+  const { campaign: own, products, links } = await campaignFor(db, { store, campaign, email: address, productsCollection, now: clock() });
   const messageId = new ObjectId();
   await db.collection(MESSAGES).insertOne({ _id: messageId, flow: CAMPAIGN_FLOW, campaign_id: campaign._id, channel: campaign.channel,
     test: true, links, status: "sending", created_at: clock(), claim_key: `${CAMPAIGN_FLOW}-test:${messageId}` });
-  const content = renderCampaign({ store, campaign, products, links, contact, messageId: messageId.toHexString(), baseUrl, secret, test: true });
+  const content = renderCampaign({ store, campaign: own, products, links, contact, messageId: messageId.toHexString(), baseUrl, secret, test: true });
   const result = await deliver(senders, { store, campaign, contact: { email: address, phone: address }, content, ref: messageId.toHexString() });
   await db.collection(MESSAGES).updateOne({ _id: messageId }, { $set: result.ok
     ? { status: "sent", sent_at: clock(), provider_id: result.id, dry: !!result.dry } : { status: "failed", error: result.error } });
@@ -538,12 +571,21 @@ export function registerCampaignRoutes(app, { getDb, env = process.env, log = co
   }));
 
   app.get("/m/admin/:store/campaigns/:id/preview", admin(async ({ res, store, db, campaign }) => {
-    const products = await campaignProducts(db, campaign, { productsCollection: await productsCollection(store.dbName) });
-    const content = renderCampaign({ store, campaign, products, links: [], contact: null, messageId: "preview", baseUrl: baseUrl(), secret: secret() });
+    const { campaign: own, products } = await campaignFor(db, { store, campaign, productsCollection: await productsCollection(store.dbName), now: clock() });
+    const content = renderCampaign({ store, campaign: own, products, links: [], contact: null, messageId: "preview", baseUrl: baseUrl(), secret: secret() });
     const missingProducts = [...new Set((campaign.blocks || []).filter((b) => b.type === "products").flatMap((b) => b.ids))]
       .filter((id) => !products.some((p) => p.product_id === String(id)));
     res.json({ counts: await countAudience(db, campaign), subject: content.subject || null, html: content.html || null, text: content.text,
       missing: missingForSchedule(campaign), missingProducts });
+  }));
+
+  app.post("/m/admin/:store/campaigns/:id/preview", admin(async ({ req, res, store, db, campaign }) => {
+    const email = normalizeEmail(req.body?.email);
+    if (!email) return res.status(400).json({ error: "email is required" });
+    const { campaign: own, products, person } = await campaignFor(db, { store, campaign, email, productsCollection: await productsCollection(store.dbName), now: clock() });
+    const content = renderCampaign({ store, campaign: own, products, links: [], contact: null, messageId: "preview", baseUrl: baseUrl(), secret: secret() });
+    res.json({ subject: content.subject || null, html: content.html || null, text: content.text, segment: person?.segment || null,
+      known: !!person && (person.purchases > 0 || person.viewed.length > 0 || person.cart.length > 0) });
   }));
 
   app.post("/m/admin/:store/campaigns/:id/test", admin(async ({ req, res, store, db, campaign }) => {

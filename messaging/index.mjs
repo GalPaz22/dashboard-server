@@ -16,7 +16,7 @@ import { CAMPAIGN_RULES, registerCampaignRoutes, runCampaigns } from "./campaign
 import { registerSesFeedback } from "./ses-feedback.mjs";
 import { CONTACTS, readUnsubscribeToken, revoke } from "./consent.mjs";
 import { sendersFromEnv } from "./providers.mjs";
-import { storeProfile } from "./stores.mjs";
+import { emailSender, storeProfile, usesFlow } from "./stores.mjs";
 import { trackedUrl } from "./templates.mjs";
 
 const list = (value) => String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -24,7 +24,7 @@ const list = (value) => String(value || "").split(",").map((s) => s.trim()).filt
 /** Whether a store really sends: listed in MESSAGING_LIVE and nothing the law or the links need is missing. */
 export function liveState(env, name, store, log = null) {
   if (!list(env.MESSAGING_LIVE).includes(name) || !store) return false;
-  const missing = [...store.missing, ...(!env.MESSAGING_SECRET ? ["MESSAGING_SECRET"] : []), ...(!env.MESSAGING_BASE_URL ? ["MESSAGING_BASE_URL"] : [])];
+  const missing = [...store.missing, ...(env.SES_ACCESS_KEY_ID && !emailSender(store, env) ? ["a sender address on the store's domain"] : []), ...(!env.MESSAGING_SECRET ? ["MESSAGING_SECRET"] : []), ...(!env.MESSAGING_BASE_URL ? ["MESSAGING_BASE_URL"] : [])];
   if (missing.length) { log?.error(`[MESSAGING] ${name}: not sending, missing ${missing.join(", ")}`); return false; }
   return true;
 }
@@ -45,9 +45,10 @@ export function startMessaging({ env = process.env, getDb, productsCollection = 
       try {
         const store = storeProfile(name);
         if (!store) { log.error(`[MESSAGING] ${name}: no store profile`); continue; }
+        if (!usesFlow(store, "abandoned_cart")) continue;
         const live = liveState(env, name, store, log);
         const result = await runAbandonedCart(await getDb(name), {
-          store, live, senders: sendersFromEnv(env, { live, log }), secret: env.MESSAGING_SECRET || "dry-run",
+          store, live, senders: sendersFromEnv(env, { live, log, store }), secret: env.MESSAGING_SECRET || "dry-run",
           baseUrl: env.MESSAGING_BASE_URL || "https://api.semantix-ai.com", productsCollection: await productsCollection(name), log,
         });
         const { wouldSend, ...counts } = result;
@@ -81,7 +82,7 @@ export function startCampaigns({ env = process.env, getDb, productsCollection = 
         if (!store) continue;
         const live = liveState(env, name, store);
         const result = await runCampaigns(await getDb(name), { store, live, rules, log, shouldStop: () => stopped,
-          senders: sendersFromEnv(env, { live, log }), secret: env.MESSAGING_SECRET || "dry-run",
+          senders: sendersFromEnv(env, { live, log, store }), secret: env.MESSAGING_SECRET || "dry-run",
           baseUrl: env.MESSAGING_BASE_URL || "https://api.semantix-ai.com", productsCollection: await productsCollection(name) });
         for (const w of result.wouldSend) {
           if (reported.has(w.campaign)) continue;
@@ -117,7 +118,7 @@ export function registerMessagingRoutes(app, { getDb, formParser = (req, res, ne
   registerSesFeedback(app, { getDb, env, log, bodyParser: textParser, fetchCert, now });
   registerCampaignRoutes(app, { getDb, env, log, productsCollection, known, now, isLive: (name) => liveState(env, name, storeProfile(name)),
     // Test messages go out for real in a live store, or one listed in MESSAGING_TEST_SENDS; otherwise they are only logged.
-    senders: senders || ((store) => sendersFromEnv(env, { live: liveState(env, store.dbName, store) || testSends.has(store.dbName), log })) });
+    senders: senders || ((store) => sendersFromEnv(env, { live: liveState(env, store.dbName, store) || testSends.has(store.dbName), log, store })) });
 
   app.get("/m/c/:store/:id", async (req, res) => {
     const store = known(req.params.store);
