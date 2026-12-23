@@ -62,3 +62,22 @@ test("linkNewSessions links only unlinked sessions, by e-mail then phone", async
   assert.equal(writes.session_identities[0].updateOne.update.$set.crm.segment, "champions");
   assert.equal(writes.session_identities[1].updateOne.update.$set.crm_matched_by, "phone");
 });
+
+test("matchOrders: time, product and total must fit, and only one customer", async () => {
+  const { matchOrders } = await import("./import-flashy-customers.mjs");
+  const at = new Date("2026-12-01T10:00:00Z");
+  const buyer = (id, o = {}) => ({ _id: id, email: `${id}@b.co`, purchases: { total: 1, spent: 100, first_at: at, last_at: at, products: ["7"], ...o } });
+  const order = { order_id: "1", session_id: "s", created_at: new Date(+at - 15e3), total_price: 100, line_items: [{ product_id: 7 }] };
+  assert.equal(matchOrders([order], [buyer("a"), buyer("b", { products: ["8"] })])[0].contact._id, "a");
+  assert.equal(matchOrders([order], [buyer("a"), buyer("b")]).length, 0);
+  assert.equal(matchOrders([order], [buyer("a", { spent: 250 })]).length, 0);
+  assert.equal(matchOrders([{ ...order, created_at: new Date(+at + 5 * 60e3) }], [buyer("a")]).length, 0);
+});
+
+test("an export without consent columns creates no marketing contacts", async () => {
+  const { importExport } = await import("./import-flashy-customers.mjs");
+  const written = [];
+  const db = { collection: (n) => ({ find: () => ({ toArray: async () => [] }), bulkWrite: async () => written.push(n), createIndex: async () => {} }) };
+  await importExport(db, [{ contact_id: "1", email: "a@b.co" }], { file: "f", apply: true });
+  assert.deepEqual(written, ["crm_contacts"]);
+});

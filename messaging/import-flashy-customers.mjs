@@ -10,7 +10,8 @@
 //   birthday, Flashy's consent statuses, RFM, purchases (online + branches), favourites, products bought/viewed/in cart,
 //   e-mail engagement, loyalty, signup source. Plus links: session_ids, order_ids, matched_by, last_order_at.
 // - session_identities: crm_contact_id + crm (a short summary) on every session whose order e-mail or phone matches.
-// - marketing_contacts: consent per channel. "subscribed" → granted, "unsubscribed" → revoked, "non-subscribed" →
+//   Orders we saved without contact details are first given their customer by purchase time (matchOrders).
+// - marketing_contacts (only when the export has consent columns): consent per channel. "subscribed" → granted, "unsubscribed" → revoked, "non-subscribed" →
 //   nothing. A revoke already in our DB (our unsubscribe link) is never re-granted. SMS consent goes to one contact
 //   per phone number (families share phones; one SMS per number), and any revoke on that number revokes it for all.
 import { readFileSync } from "node:fs";
@@ -173,6 +174,69 @@ export async function linkSessions(db, { apply = false, now = new Date(), crm: g
   return counts;
 }
 
+const ORDER_WINDOW_MS = 2 * 60e3;
+const itemIds = (o) => (o.line_items || o.products || []).map((i) => String(i?.product_id ?? i?.id ?? "")).filter(Boolean);
+
+/**
+ * Orders without contact details → the customer whose first or last purchase is that order: same time (±2 min), a
+ * product in common, the same total when it is their only purchase, and nobody else fits. Pure.
+ */
+export function matchOrders(orders, crm) {
+  const purchases = [];
+  for (const c of crm) {
+    const p = c.purchases;
+    if (!p?.products?.length || (!c.email && !c.phone)) continue;
+    for (const t of new Set([p.first_at, p.last_at].filter(Boolean).map(Number))) purchases.push({ t, c, ids: new Set(p.products.map(String)) });
+  }
+  purchases.sort((a, b) => a.t - b.t);
+  const matches = [];
+  for (const o of orders) {
+    const at = Number(o.created_at), ids = itemIds(o), found = new Map();
+    let lo = 0, hi = purchases.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (purchases[mid].t < at - ORDER_WINDOW_MS) lo = mid + 1; else hi = mid; }
+    for (let i = lo; i < purchases.length && purchases[i].t <= at + ORDER_WINDOW_MS; i++) {
+      const { c, ids: bought } = purchases[i];
+      if (!ids.some((id) => bought.has(id))) continue;
+      if (c.purchases.total === 1 && c.purchases.spent != null && o.total_price != null && Math.abs(c.purchases.spent - Number(o.total_price)) > 1.5) continue;
+      found.set(c._id, c);
+    }
+    if (found.size === 1) matches.push({ order: o, contact: [...found.values()][0] });
+  }
+  return matches;
+}
+
+/**
+ * Writes matchOrders into session_identities (source "crm_order_match"; undo = delete that source). A session that is
+ * already identified keeps its details. Orders carrying their own e-mail or phone are only used to check the matching.
+ */
+export async function identifyOrders(db, { apply = false, now = new Date(), crm: given = null } = {}) {
+  const crm = given || await db.collection(CRM).find({ "purchases.total": { $gt: 0 } }, { projection: { email: 1, phone: 1, first_name: 1, purchases: 1 } }).toArray();
+  const orders = (await db.collection("checkout_events").find({ event_type: "checkout_completed" },
+    { projection: { session_id: 1, order_id: 1, created_at: 1, total_price: 1, line_items: 1, products: 1, "customer.email": 1, "customer.phone": 1 } }).toArray())
+    .filter((o) => o.session_id && o.order_id && o.created_at instanceof Date);
+  const known = new Map((await db.collection("session_identities").find({}, { projection: { session_id: 1 } }).toArray()).map((s) => [s.session_id, s]));
+  const counts = { orders: orders.length, withContact: 0, matched: 0, checkedRight: 0, checkedWrong: 0, sessionKnown: 0, identified: 0 };
+  const ops = [];
+  for (const o of orders) if (o.customer?.email || o.customer?.phone) counts.withContact++;
+  for (const { order: o, contact: c } of matchOrders(orders, crm)) {
+    counts.matched++;
+    if (o.customer?.email || o.customer?.phone) {
+      const same = (o.customer.email && normalizeEmail(o.customer.email) === c.email) || (o.customer.phone && normalizePhone(o.customer.phone) === c.phone);
+      counts[same ? "checkedRight" : "checkedWrong"]++;
+      continue;
+    }
+    if (known.has(o.session_id)) { counts.sessionKnown++; continue; }
+    counts.identified++;
+    ops.push({ updateOne: { filter: { session_id: o.session_id }, upsert: true, update: {
+      $setOnInsert: clean({ session_id: o.session_id, email: c.email, phone: c.phone, first_name: c.first_name, source: "crm_order_match", created_at: o.created_at, updated_at: o.created_at, matched_at: now }),
+      $addToSet: { order_ids: String(o.order_id) },
+    } } });
+  }
+  if (apply && counts.checkedWrong > counts.checkedRight * 0.02) throw new Error(`order matching is wrong too often: ${JSON.stringify(counts)}`);
+  if (apply) for (let i = 0; i < ops.length; i += 1000) await db.collection("session_identities").bulkWrite(ops.slice(i, i + 1000), { ordered: false });
+  return counts;
+}
+
 /**
  * Daily: sessions identified since the last link (no crm_contact_id yet) → their customer, by e-mail then phone.
  * Light on memory: reads only the new identities and the customers they name. Idempotent (safe on two instances).
@@ -224,7 +288,9 @@ export async function importExport(db, rows, { file, apply = false, now = new Da
   const counts = { rows: rows.length, docs: docs.length, withEmail: docs.filter((d) => d.email).length, withPhone: docs.filter((d) => d.phone).length,
     noContact: docs.filter((d) => !d.email && !d.phone).length, buyers: docs.filter((d) => d.purchases?.total > 0).length };
   const existing = await db.collection(CONTACTS).find({}).toArray();
-  const plan = planConsent(docs, existing);
+  // Without consent columns nobody becomes a marketing contact: being on the list is not permission to mail.
+  const hasConsent = docs.some((d) => d.consent);
+  const plan = planConsent(hasConsent ? docs : [], existing);
   if (apply) {
     const crm = db.collection(CRM);
     const ops = docs.map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d, upsert: true } }));
@@ -240,7 +306,7 @@ export async function importExport(db, rows, { file, apply = false, now = new Da
     for (const op of mops) for (const k of ["email", "phone", "first_name"]) if (op.insertOne && op.insertOne.document[k] === undefined) delete op.insertOne.document[k];
     for (let i = 0; i < mops.length; i += 1000) await db.collection(CONTACTS).bulkWrite(mops.slice(i, i + 1000), { ordered: false });
   }
-  return { counts, consent: plan.counts, docs };
+  return { counts, consent: hasConsent ? plan.counts : "no consent columns in the export: marketing_contacts untouched", docs };
 }
 
 // ---- CLI ----
@@ -262,6 +328,7 @@ if (isMain) {
       const rows = parseCsv(readFileSync(path, "utf8"));
       const { docs, ...result } = await importExport(db, rows, { file: basename(path), apply });
       console.log("import", JSON.stringify(result, null, 1));
+      console.log("orders without contact", JSON.stringify(await identifyOrders(db, { apply, crm: docs }), null, 1));
       if (!apply) console.log("links (preview)", JSON.stringify(await linkSessions(db, { crm: docs }), null, 1));
     }
     if (apply || linkOnly) console.log("links", JSON.stringify(await linkSessions(db, { apply }), null, 1));

@@ -20520,7 +20520,7 @@ const server = app.listen(PORT, async () => {
   // Daily: newly identified sessions → the customer imported from the store's mailing tool (crm_contacts).
   // CRM_LINK_STORES overrides the list; empty string turns it off.
   startCrmLink({
-    stores: process.env.CRM_LINK_STORES ?? 'manoVino',
+    stores: process.env.CRM_LINK_STORES ?? 'manoVino,yashas-wood',
     getDb: async name => (await getMongoClient()).db(name),
   });
 
