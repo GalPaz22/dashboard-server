@@ -173,6 +173,37 @@ export function bandSpec(title) {
   return { system, width: width ? Number(width[1]) : null, ultrafit: /ultrafit/i.test(t) };
 }
 
+// Many band titles name neither material nor colour ("רצועה Quick Release Bands (20 mm)" is the white silicone one), so
+// "רצועת סיליקון לויואקטיב 5" was told there is no silicone band in stock, above a card of exactly that (21.12.2026).
+// The store states both elsewhere: the title, its own attributes, the page address. Last, Garmin's part number: these
+// series are silicone, except the ones their page calls leather or nylon.
+const SILICONE_PARTS = /^010-?(11251|12932|13021|13111|13117|13280)-/;
+const NOT_SILICONE_PARTS = /^010-?12932-?09/; // the white leather one
+const MATERIAL_HE = ['מתכת או טיטניום', 'עור', 'ניילון', 'סיליקון'];
+const attribute = (p, name) => (Array.isArray(p?.attributes) ? p.attributes : []).filter((a) => name.test(String(a?.name || '').trim())).flatMap((a) => a.options || []).join(' ');
+const pagePath = (p) => { const url = String(p?.url || p?.permalink || ''); try { return decodeURIComponent(url).split('/product/')[1] || ''; } catch { return ''; } };
+/** What a band is made of, as an entry of MATERIALS, or null when the store does not say. */
+export function bandMaterial(p) {
+  for (const text of [p?.name || p?.title, attribute(p, /^הרכב הרצועה$/), pagePath(p)]) {
+    const found = MATERIALS.find((m) => m.title.test(String(text || '')));
+    if (found) return found;
+  }
+  const sku = String(p?.sku || p?.raw?.sku || '');
+  return SILICONE_PARTS.test(sku) && !NOT_SILICONE_PARTS.test(sku) ? MATERIALS[3] : null;
+}
+/** The store's own colour of a band ("לבן"), or an empty string. */
+export const bandColour = (p) => attribute(p, /^צבע$/).trim();
+export function bandHasColour(p, colour) {
+  if (colour.title.test(String(p?.name || p?.title || ''))) return true;
+  return `${bandColour(p)} ${pagePath(p)}`.toLowerCase().split(/[\s/,\-_]+/).some((w) => colour.words.test(w));
+}
+/** The band as the model should read it: its material and colour stated, since the title may hold neither. */
+export function describeBand(p) {
+  const material = bandMaterial(p), colour = bandColour(p);
+  const facts = [material && `חומר: ${MATERIAL_HE[MATERIALS.indexOf(material)]}.`, colour && `צבע: ${colour}.`].filter(Boolean).join(' ');
+  return facts ? { ...p, description: `${facts} ${p.description || ''}`.trim() } : p;
+}
+
 const label = (w) => [w.family && w.family[0].toUpperCase() + w.family.slice(1), w.model?.toUpperCase(), w.size && `${w.size} מ"מ`].filter(Boolean).join(' ');
 
 function bandAnswer(wanted, bands) {
@@ -189,8 +220,8 @@ function bandAnswer(wanted, bands) {
     const what = [label(wanted), wanted.system && { quickfit: 'QuickFit', ultrafit: 'UltraFit', quickrelease: 'Quick Release' }[wanted.system], wanted.width && `${wanted.width} מ"מ`].filter(Boolean).join(' ');
     return answer('band-guide', [], `לא נמצאה באתר רצועה מתאימה ל-${what}.`);
   }
-  if (wanted.material) { const only = list.filter((p) => wanted.material.title.test(p.title)); if (only.length) list = only; }
-  const wantedColour = (p) => (wanted.colours.some((c) => c.title.test(p.title)) ? 1 : 0);
+  if (wanted.material) { const only = list.filter((p) => bandMaterial(p) === wanted.material); if (only.length) list = only; }
+  const wantedColour = (p) => (wanted.colours.some((c) => bandHasColour(p, c)) ? 1 : 0);
   list = [...list].sort((a, b) => a.title.localeCompare(b.title));
   // The first page shows every width and system that fits, not 24 colours of one of them.
   const mixed = (items) => {

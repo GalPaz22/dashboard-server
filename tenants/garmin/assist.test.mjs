@@ -180,3 +180,13 @@ test('a short reply narrows what was asked before: "XL" after a watch strap stay
   assert.equal(refinement('Forerunner 265'), null);
   assert.equal(await run('XL'), null);
 });
+
+test('"רצועות סיליקון לשעון VIVOACTIVE5" is a yes when the silicone band has no material in its title (21.12.2026)', async () => {
+  const row = { id: 5376, name: 'רצועה Quick Release Bands (20 mm)', sku: '010-11251-1PH', price: 149, stockStatus: 'instock', category: ['רצועות לשעון גרמין'], attributes: [{ name: 'צבע', options: ['לבן'] }] };
+  const run = (text) => garminAssist({ text, context: [] }, { find: async ({ name }) => [row].filter((p) => name.test(p.name)) });
+  const yes = await run('האם ניתן לקנות רצועות סיליקון לשעון VIVOACTIVE5');
+  assert.deepEqual(yes.products.map((p) => p.id), [5376]);
+  assert.doesNotMatch(yes.facts, /אין כרגע במלאי/);
+  assert.match(yes.products[0].description, /סיליקון.*לבן/);
+  assert.match((await run('רצועת עור לשעון vivoactive 5')).facts, /אין כרגע במלאי רצועה מתאימה בחומר/);
+});

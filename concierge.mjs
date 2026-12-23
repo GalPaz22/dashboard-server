@@ -41,7 +41,7 @@ import {garminConciergeInstructions, garminServiceOpening, isGarmin, looksLikeGa
 import {PROOFREAD_PROMPT, proofreadReply} from './concierge-proofread.mjs';
 import {compareSpecs, specLines} from './concierge-compare.mjs';
 import {correctDescription} from './tenants/garmin/spec-corrections.mjs';
-import {parseBandQuery, bandsFor, bandSpec, isWatchBand} from './tenants/garmin/search-guard.mjs';
+import {parseBandQuery, bandsFor, bandSpec, isWatchBand, describeBand} from './tenants/garmin/search-guard.mjs';
 import {identityForSession, linkSessionIdentity} from './session-identity.mjs';
 import {garminSpecs} from './tenants/garmin/specs.mjs';
 import {garminAssist, canonicalGarminQuery} from './tenants/garmin/assist.mjs';
@@ -511,7 +511,7 @@ async function garminCompatibleBands(asked, args, ctx) {
   const fits = bandsFor(wanted);
   if (!fits) return null;
   const collection = await getCollection(ctx);
-  const rows = await collection.find({ name: /רצועה|רצועת|quickfit|quick release|ultrafit|lily/i, hidden: { $ne: true } }, { projection: PRODUCT_PROJECTION }).limit(400).toArray();
+  const rows = await collection.find({ name: /רצועה|רצועת|quickfit|quick release|ultrafit|lily/i, hidden: { $ne: true } }, { projection: { ...PRODUCT_PROJECTION, sku: 1, 'attributes.name': 1, 'attributes.options': 1 } }).limit(400).toArray();
   const compatible = rows.filter((p) => offeredToShoppers(p) && passesPostFilters(p, { ...args, categories: [], tags: [] })
     && isWatchBand({ title: p.name, categories: [...asArray(p.category), ...asArray(p.categories)].map((c) => String(c?.name ?? c)) })
     && fits.some(([system, width]) => { const s = bandSpec(p.name); return s.system === system && s.width === width && (!wanted.width || width === wanted.width); }));
@@ -527,7 +527,7 @@ async function garminCompatibleBands(asked, args, ctx) {
     note: `Bands that fit this watch: ${fits.map(([s, w]) => `${system[s]} ${w}mm`).join(", ")}.${sizes} Never offer another width or say another width fits. ` +
       `In stock now: ${widths(inStock).join(", ") || "none"}. Sold out: ${widths(soldOut).filter((w) => !widths(inStock).includes(w)).join(", ") || "none"} (say it is sold out, do not substitute).` +
       (inStock.length ? "" : " No fitting band is in stock: answer in one or two sentences without cards and do not search for other bands."),
-    products: shown.map((p) => forModel(shapeProduct(p))),
+    products: shown.map((p) => forModel(shapeProduct(describeBand(p)))),
   };
 }
 
@@ -1271,16 +1271,16 @@ function unsentLinks(ctx) {
 }
 
 // Catalog rows for the Garmin assist: everything that may be shown to shoppers, in or out of stock.
-async function garminRows(ctx, filter) {
+async function garminRows(ctx, filter, extra = {}) {
   const collection = await getCollection(ctx);
-  const rows = await collection.find({ ...filter, hidden: { $ne: true } }, { projection: { ...PRODUCT_PROJECTION, date_created: 1 } }).limit(400).toArray();
+  const rows = await collection.find({ ...filter, hidden: { $ne: true } }, { projection: { ...PRODUCT_PROJECTION, date_created: 1, ...extra } }).limit(400).toArray();
   return rows.filter(offeredToShoppers);
 }
 
 /** The store's facts and products for what the shopper just typed, or null when the ordinary search should answer. */
 async function assistFor(ctx, text, context) {
   try {
-    const found = await garminAssist({ text, context }, { find: (filter) => garminRows(ctx, filter) });
+    const found = await garminAssist({ text, context }, { find: (filter, extra) => garminRows(ctx, filter, extra) });
     if (!found) return null;
     const products = found.products.map((p) => forModel(shapeProduct(p)));
     return { ...found, products, soldOut: found.soldOut.map((p) => ({ name: p.name, price: p.price })) };

@@ -1,7 +1,7 @@
 // What Garmin Israel told us its shoppers mean, resolved before the model runs: service questions get the store's own
 // facts and page links; product words the search read wrongly ("Bicep", "venu sq 2", "Ciriqa", "UltraFit 22",
 // "מחשב צלילה") get the products themselves. From the store's review of 29.11.2026.
-import { parseBandQuery, bandsFor, bandSpec, isWatchBand, COLOURS, MATERIALS } from './search-guard.mjs';
+import { parseBandQuery, bandsFor, bandSpec, isWatchBand, bandMaterial, bandHasColour, describeBand, COLOURS, MATERIALS } from './search-guard.mjs';
 import { TOPICS, PAGES, manualAnswer } from './knowledge.mjs';
 
 /* ------------------------------------------------------------------ spellings */
@@ -163,12 +163,12 @@ const preferred = (list, wanted) => {
   const notes = [];
   let kept = list;
   for (const [asked, test, what] of [
-    [wanted.colours?.length, (p) => wanted.colours.some((c) => c.title.test(p.name)), 'בצבע'],
-    [wanted.material, (p) => wanted.material.title.test(p.name), 'בחומר'],
+    [wanted.colours?.length, (p) => wanted.colours.some((c) => bandHasColour(p, c)), 'בצבע'],
+    [wanted.material, (p) => bandMaterial(p) === wanted.material, 'בחומר'],
   ]) {
     if (!asked) continue;
     const only = kept.filter(test);
-    if (only.length) kept = only; else notes.push(`אין כרגע במלאי רצועה מתאימה ${what} שביקש: אמור זאת, והצג את אלה שכן מתאימות.`);
+    if (only.length) { kept = only; notes.push(`הרצועות שברשימה הן ${what} שביקש: פתח בכן ברור.`); } else notes.push(`אין כרגע במלאי רצועה מתאימה ${what} שביקש: אמור זאת, והצג את אלה שכן מתאימות.`);
   }
   return { kept, notes };
 };
@@ -180,7 +180,7 @@ const everyWidth = (list) => {
   for (let i = 0; out.length < list.length; i++) for (const group of lists) if (group[i]) out.push(group[i]);
   return out;
 };
-const bandRows = async (find) => split((await find({ name: /רצועה|רצועת|strap|quickfit|quick release|lily/i })).filter((p) => isWatchBand(title(p))));
+const bandRows = async (find) => split((await find({ name: /רצועה|רצועת|strap|quickfit|quick release|lily/i }, { sku: 1, 'attributes.name': 1, 'attributes.options': 1 })).filter((p) => isWatchBand(title(p))).map(describeBand));
 
 /** Bands for what is known: the watch decides which fit; without one, the width or system asked for. */
 async function bandsOffer(wanted, find) {

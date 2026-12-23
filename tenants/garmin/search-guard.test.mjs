@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {guardGarminSearch,parseBandQuery,bandsFor,bandSpec,isPartNumber} from './search-guard.mjs';
+import { MATERIALS, COLOURS, bandMaterial, bandHasColour, describeBand, guardGarminSearch,parseBandQuery,bandsFor,bandSpec,isPartNumber} from './search-guard.mjs';
 import {createSearchService} from '../garmin-semantix/engine/core/semantic.mjs';
 
 const product=(id,title,categories=[],extra={})=>({id,tenantId:'t',title,description:'',specifications:{},categories,tags:[],colors:[],finishes:[],sku:'',price:100,stockStatus:'instock',hidden:false,...extra});
@@ -119,4 +119,17 @@ test('vívoactive 5, fēnix 9 Pro 47 and link-bracelet band searches are answere
   assert.deepEqual(ids(await ask('רצועה טיטניום לפניקס 9פרו 47')),['qf22']);
   assert.deepEqual(ids(await ask('רצועות לשעון ג׳רמיין פינקס 9')).sort(),['qf22','qf26','ti26']);
   assert.deepEqual(ids(await ask('רצועת חוליות')),['ti26']);
+});
+test('a band whose title names no material or colour is read from the store data and part number (21.12.2026)', () => {
+  const white20 = { name: 'רצועה Quick Release Bands (20 mm)', sku: '010-11251-1PH', url: 'https://x/product/%D7%A8-quick-release-bands-20-mm-white/', attributes: [{ name: 'צבע', options: ['לבן'] }] };
+  const [metal, leather, nylon, silicone] = MATERIALS;
+  assert.equal(bandMaterial(white20), silicone);
+  assert.match(describeBand(white20).description, /^חומר: סיליקון\. צבע: לבן\./);
+  assert.ok(bandHasColour(white20, COLOURS.find((c) => c.words.test('לבנה'))));
+  assert.ok(!bandHasColour(white20, COLOURS.find((c) => c.words.test('שחורה'))));
+  assert.equal(bandMaterial({ name: 'Quick Release Bands (18 mm)', sku: '010-12932-09H', url: 'https://x/product/18-white-leather/' }), leather);
+  assert.equal(bandMaterial({ name: 'Quick Release Bands (18 mm)', sku: '010-12932-09H' }), null);
+  assert.equal(bandMaterial({ name: 'רצועה Quick Release Bands (20 mm)', sku: '010-12924-13H', url: 'https://x/product/20-mm-black-pepper-woven-nylon/' }), nylon);
+  assert.equal(bandMaterial({ name: 'QuickFit® 26 Vented Titanium Bracelet' }), metal);
+  assert.equal(bandMaterial({ name: 'רצועה לשעון' }), null);
 });
