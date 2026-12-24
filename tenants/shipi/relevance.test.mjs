@@ -50,3 +50,21 @@ test('sold-out products (staff) stay after buyable ones', () => {
   const a = P(1, 'מטען נייד', { stockStatus: 'outofstock' }), b = P(2, 'מטען נייד קטן');
   assert.deepEqual(orderResults([a, b], [a, b], 'מטען נייד').map((p) => p.id), ['2', '1']);
 });
+
+test('a product that only has the wanted item as a feature follows the products that are one', () => {
+  const list = [
+    { id: 1, title: 'מטען נייד 10000mAh עם טעינה מהירה ומסך צבעוני חכם' },
+    { id: 2, title: 'מסך נייד 14" FHD ללפטופ עם חיבורי USB-C' },
+    { id: 3, title: 'מסך מגע חכם נייד 32 אינץ\'' },
+  ];
+  assert.deepEqual(orderResults(list, list, 'מסך נייד').map((p) => p.id), [2, 3, 1]);
+  assert.deepEqual(orderResults(list, list, 'מטען נייד').map((p) => p.id)[0], 1);
+});
+
+test('a search for a feature keeps the order ("סינון רעשים")', () => {
+  const list = [
+    { id: 1, title: 'אוזניות גלקסי באדס 4 פרו עם סינון רעשים' },
+    { id: 2, title: 'אוזניות אלחוטיות סינון רעשים JBL' },
+  ];
+  assert.deepEqual(orderResults(list, list, 'סינון רעשים').map((p) => p.id), [1, 2]);
+});

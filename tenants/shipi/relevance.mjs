@@ -41,6 +41,28 @@ export function coverage(p, words) {
   return n;
 }
 
+// The product a search asks for is its first word ("מסך נייד"). A title that has that word only after "עם" or "כולל" names a
+// feature of something else ("מטען נייד 10000mAh עם … ומסך צבעוני"), so it follows the products that are one.
+const FEATURE = new Set(['עם', 'כולל', 'הכולל', 'הכוללת']);
+export function asFeature(p, words) {
+  if (words.length < 2 || !/^[א-ת]/.test(words[0])) return false;
+  const tokens = titleTokens(p), cut = tokens.findIndex((t) => FEATURE.has(t));
+  const is = (t) => holds(t, words[0]) || (t.startsWith('ו') && holds(t.slice(1), words[0]));
+  return cut > 0 && !tokens.slice(0, cut).some(is) && tokens.slice(cut + 1).some(is);
+}
+// Only when the first word is a product here: some title that holds every search word starts with it. "סינון רעשים" is itself a
+// feature, so nothing is lowered.
+const namesProduct = (list, words) => words.length > 1 && list.some((p) => {
+  const first = titleTokens(p)[0];
+  return first && holds(first, words[0]) && coverage(p, words) === words.length;
+});
+// Search words the title holds, half a step lower when the wanted product is only a feature there.
+const levelBy = (list, raw, fixed) => {
+  const one = (words) => { const lower = namesProduct(list, words); return (p) => coverage(p, words) - (lower && asFeature(p, words) ? 0.5 : 0); };
+  const a = one(raw), b = fixed.length ? one(fixed) : () => 0;
+  return (p) => Math.max(a(p), b(p));
+};
+
 const idOf = (p) => String(p?.id ?? '').split(':').pop();
 
 /**
@@ -53,7 +75,7 @@ export function orderByRelevance(merchandised, engine, query, correction) {
   const fixed = correction ? queryWords(correction) : [];
   const words = raw.length ? raw : fixed;
   if (!words.length) return merchandised;
-  const level = (p) => Math.max(coverage(p, raw), fixed.length ? coverage(p, fixed) : 0);
+  const level = levelBy(merchandised, raw, fixed);
   const rows = merchandised.map((p, i) => ({ p, i, level: level(p) }));
   const best = Math.max(...rows.map((r) => r.level));
   if (best === 0) {
@@ -71,7 +93,7 @@ export function orderResults(merchandised, engine, query, correction, window = 4
   const ordered = orderByRelevance(merchandised, engine, query, correction);
   if (!Array.isArray(ordered) || ordered.length < 2) return ordered;
   const raw = queryWords(query), fixed = correction ? queryWords(correction) : [];
-  const levelOf = (p) => Math.max(coverage(p, raw), fixed.length ? coverage(p, fixed) : 0);
+  const levelOf = levelBy(ordered, raw, fixed);
   const head = ordered.slice(0, window), out = [];
   let group = [], level = null;
   const flush = () => { out.push(...spreadVariants(group, group.length)); group = []; };
