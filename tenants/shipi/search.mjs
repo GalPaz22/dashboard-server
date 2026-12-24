@@ -81,6 +81,20 @@ function compact(rows,covered){for(let i=0;i<rows.length;i++){const r=rows[i];if
 // A slimmed row this edition has no card for would be processed from its live fields alone.
 function uncovered(cards,rows){if(!rows.some(r=>slim.has(r)))return false;const ids=new Set();for(const c of cards){ids.add(String(c.id));ids.add(String(c.id).split(':').pop());}
  return rows.some(r=>slim.has(r)&&!ids.has(String(r.id??r._id)));}
+// The runtime folds live rows in once a week, and search reads the store's flags on every request (merchant-ranking.mjs).
+// Suggestions do the same here: a product the store removed, hid or sold out since the build is not suggested, and the
+// price is the current one. A failed read keeps the engine's list.
+export async function stillSold(collection,matches,staff=false){
+ if(!matches.length)return matches;
+ try{
+  const ids=matches.map(p=>String(p.id).split(':').pop()),rows=await collection.find({id:{$in:ids.flatMap(id=>Number.isFinite(Number(id))?[id,Number(id)]:[id])}},
+   {projection:{_id:0,id:1,hidden:1,notInStore:1,catalog_visibility:1,status:1,stockStatus:1,stock_status:1,price:1,regularPrice:1,regular_price:1},maxTimeMS:1500}).toArray();
+  const byId=new Map(rows.map(r=>[String(r.id),r]));
+  return matches.flatMap((p,i)=>{const r=byId.get(ids[i]);if(!r)return [];const stock=r.stockStatus||r.stock_status;
+   if(r.hidden===true||r.notInStore===true||r.catalog_visibility==='hidden'||(r.status&&!['ACTIVE','active','publish','published'].includes(r.status))||(!staff&&stock==='outofstock'))return [];
+   return [{...p,...(number(r.price)>0&&{price:number(r.price)}),...(number(r.regularPrice??r.regular_price)>0&&{regularPrice:number(r.regularPrice??r.regular_price)}),...(stock&&{stockStatus:stock})}];});
+ }catch(e){console.error('[SEMANTIX '+manifest.slug+'] live suggestion check failed -',e.message);return matches;}
+}
 // liveRebuildMs: a rebuild of the whole runtime costs seconds of CPU on a large catalog and blocks every search on the
 // server meanwhile, so live price/stock changes are folded in once a week (a new edition is built at once).
 export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=604800000,now=Date.now}={}){
@@ -141,7 +155,10 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
  search.suggest=async({collection,moduleStore,query,limit,staff=false})=>{
   const rt=await current(collection,moduleStore);if(typeof rt.suggest!=='function')throw Error('Engine has no suggestions; export the module again');
-  const r=await rt.suggest(query,{limit,staff});return {...r,matches:r.matches.map(rt.attach),revision:rt.revision};
+  const r=await rt.suggest(query,{limit,staff});let live=await stillSold(collection,r.matches,staff);
+  // Only when a removed product left a gap: more suggestions of the same query fill the end of the list.
+  if(live.length<r.matches.length){const have=new Set(r.matches.map(p=>p.id)),more=(await rt.suggest(query,{limit:Math.min(limit*3,50),staff})).matches.filter(p=>!have.has(p.id));live=[...live,...await stillSold(collection,more,staff)];}
+  return {...r,matches:live.slice(0,limit).map(rt.attach),revision:rt.revision};
  };
  return search;
 }
