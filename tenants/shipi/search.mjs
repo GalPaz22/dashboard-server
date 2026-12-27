@@ -6,6 +6,7 @@ import {processProduct,retiredRows} from './engine/core/core.mjs';
 import {hash} from './engine/core/hash.mjs';
 import {createSessions} from './sessions.mjs';
 import {orderResults} from './relevance.mjs';
+import {shopperQuery} from './query.mjs';
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 export const manifest=read('./semantix.module.json');
 const LIVE=["price","regularPrice","stockStatus","hidden","status","url","image"];
@@ -34,18 +35,32 @@ export function adaptRow(row,retired=()=>false){
   ...(typeof row.isWooPopular==='boolean'&&{popular:row.isWooPopular}),...(Number(row.total_sales)>0&&{popularity:Number(row.total_sales)}),
   description:String(row.description||row.short_description||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0,18000),specifications:row.specifications&&typeof row.specifications==='object'&&!Array.isArray(row.specifications)?row.specifications:{}};
 }
+// The store renamed the product since the edition was built (punctuation and quote marks aside).
+const plain=s=>String(s||'').normalize('NFKC').replace(/&#?\w+;/g,' ').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export const renamed=(card,name)=>!!plain(name)&&plain(name)!==plain(card.title);
+// A renamed product is typed and tagged again from its current name: without shipiSearch the runtime runs the tenant's
+// transform on it, like a new product. What the edition knew besides the title (attributes, description) is kept.
+function renameCard(next,row,client){
+ const fresh=processProduct(row,client),{shipiSearch,shipiCanonicalTitle,...attributes}=next.specifications||{};
+ return {...next,...fresh,id:next.id,sku:row.sku||next.sku,badges:next.badges||fresh.badges,description:next.description||fresh.description,specifications:{...attributes,...fresh.specifications}};
+}
+// The store writes the same phone "אייפון אייר" and "אייפון 17 אייר": products of the second name also carry the first's model.
+const AIR='sxguard0modeliphoneair';
+function airModel(p){
+ const s=p.specifications?.shipiSearch;if(!s?.models?.includes('iphone17air')||s.models.includes('iphoneair'))return p;
+ return {...p,tags:[...(p.tags||[]),AIR],specifications:{...p.specifications,shipiSearch:{...s,models:[...s.models,'iphoneair'],tags:[...(s.tags||[]),AIR]}}};
+}
 // Enriched snapshot cards with live commercial fields; new products are processed with the same profile. seen collects
 // the ids of the live rows the cards cover.
 export function mergeLive(cards,rows,profile,tenantId,seen=new Set()){
- const retired=retiredRows(rows),live=new Map(rows.map(r=>{const a=adaptRow(r,retired);return [a.id,a];})),out=[];
+ const retired=retiredRows(rows),live=new Map(rows.map(r=>{const a=adaptRow(r,retired);return [a.id,a];})),out=[],client={...profile,tenantId,version:'semantix-mini',publishedStatuses:['ACTIVE','publish']};
  for(const c of cards){const key=String(c.id).split(':').pop(),row=live.get(String(c.id))||live.get(key);if(!row)continue;seen.add(row.id);
-  const next={...c};for(const k of LIVE)if(row[k]!==undefined&&row[k]!==null)next[k]=row[k];
+  let next={...c};if(renamed(c,row.name))next=renameCard(next,row,client);for(const k of LIVE)if(row[k]!==undefined&&row[k]!==null)next[k]=row[k];
   // The store's own row decides the SKU: edition cards built from the crawl can lack it, and the store can change it.
   if(row.sku)next.sku=row.sku;
   // The store's popular flag and sales follow the live rows, so a newly popular product is lifted without a new edition.
   if(row.popular!==undefined){const tags=(next.tags||[]).filter(t=>t!=='isWooPopular');next.tags=row.popular?[...tags,'isWooPopular']:tags;}
-  if(row.popularity)next.popularity=row.popularity;out.push(next);}
- const client={...profile,tenantId,version:'semantix-mini',publishedStatuses:['ACTIVE','publish']};
+  if(row.popularity)next.popularity=row.popularity;out.push(airModel(next));}
  // processProduct reads the SKU from the platform's raw record only, so a row added after the edition lost its barcode.
  for(const [id,row] of live)if(!seen.has(id))out.push({...processProduct(row,client),...(row.sku&&{sku:row.sku}),...(row.popularity&&{popularity:row.popularity})});
  return out;
@@ -69,18 +84,18 @@ const local=()=>{const has=n=>existsSync(new URL(n,import.meta.url));return has(
 // The live-rows part of the fingerprint, once per rows array (the loader returns the same array until it refreshes,
 // and a refresh is a new array): hashing the whole catalog on every search and suggestion cost CPU and garbage.
 const prints=new WeakMap();
-const rowsPrint=rows=>{let p=prints.get(rows);if(p===undefined)prints.set(rows,p=hash(rows.map(r=>[r.id??r._id,...LIVE.map(k=>r[k]??r[k==='stockStatus'?'stock_status':k]??null),r.catalog_visibility??null,r.notInStore??null,r.lastSeenAt??null,r.pageCheck?.status??null,r.isWooPopular??null,r.total_sales??null])));return p;};
+const rowsPrint=rows=>{let p=prints.get(rows);if(p===undefined)prints.set(rows,p=hash(rows.map(r=>[r.id??r._id,...LIVE.map(k=>r[k]??r[k==='stockStatus'?'stock_status':k]??null),r.catalog_visibility??null,r.notInStore??null,r.lastSeenAt??null,r.pageCheck?.status??null,r.isWooPopular??null,r.total_sales??null,r.name??r.title??null,r.sku??null])));return p;};
 // Live rows the built edition already covers with enriched cards are cut down to what the fingerprint, the live fields,
 // the hidden rule and withSource read; their text (description, specifications, images...) stays only in the runtime.
 // Rows the edition lacks keep everything: a build processes them as new products. Only the module's own row loader
 // (it can reload) has its rows slimmed, in place, so a caller's own array is never changed.
-const SLIM_FIELDS=['_id','id','price','regularPrice','regular_price','currency','stockStatus','stock_status','status','hidden','notInStore','catalog_visibility','lastSeenAt','pageCheck','isWooPopular','total_sales','url','permalink','image',...SOURCE_FIELDS];
+const SLIM_FIELDS=['_id','id','name','title','sku','price','regularPrice','regular_price','currency','stockStatus','stock_status','status','hidden','notInStore','catalog_visibility','lastSeenAt','pageCheck','isWooPopular','total_sales','url','permalink','image',...SOURCE_FIELDS];
 const slim=new WeakSet();
 function slimRow(r){const s={};for(const k of SLIM_FIELDS)if(r[k]!==undefined)s[k]=r[k];if(!r.image&&r.images?.length)s.images=[r.images[0]];slim.add(s);return s;}
 function compact(rows,covered){for(let i=0;i<rows.length;i++){const r=rows[i];if(!slim.has(r)&&covered.has(String(r.id??r._id)))rows[i]=slimRow(r);}}
-// A slimmed row this edition has no card for would be processed from its live fields alone.
-function uncovered(cards,rows){if(!rows.some(r=>slim.has(r)))return false;const ids=new Set();for(const c of cards){ids.add(String(c.id));ids.add(String(c.id).split(':').pop());}
- return rows.some(r=>slim.has(r)&&!ids.has(String(r.id??r._id)));}
+// A slimmed row this edition has no card for, or that was renamed, would be processed from its live fields alone.
+function uncovered(cards,rows){if(!rows.some(r=>slim.has(r)))return false;const ids=new Map();for(const c of cards){ids.set(String(c.id),c);ids.set(String(c.id).split(':').pop(),c);}
+ return rows.some(r=>{if(!slim.has(r))return false;const c=ids.get(String(r.id??r._id));return !c||renamed(c,r.name||r.title);});}
 // The runtime folds live rows in once a week, and search reads the store's flags on every request (merchant-ranking.mjs).
 // Suggestions do the same here: a product the store removed, hid or sold out since the build is not suggested, and the
 // price is the current one. A failed read keeps the engine's list.
@@ -133,7 +148,7 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
  const search=async function({collection,sessions,moduleStore,request}){
   const limit=request.limit??(await published(moduleStore)).profile?.pipeline?.pageSize??12;if(!Number.isInteger(limit)||limit<1||limit>50)throw Error('Invalid limit');
   if(request.cursor){if(request.query!==undefined)throw Error('Invalid request');if(!sessions)throw Error('Search expired; start a new search');return createSessions(sessions).read(request.cursor,limit);}
-  const rt=await current(collection,moduleStore),run=request.staff===true&&typeof rt.searchStaff==='function'?rt.searchStaff:rt.search;let r=await run({query:request.query,limit:50});const matches=[...r.matches];
+  const rt=await current(collection,moduleStore),query=shopperQuery(request.query,rt.products),run=request.staff===true&&typeof rt.searchStaff==='function'?rt.searchStaff:rt.search;let r=await run({query,limit:50});const matches=[...r.matches];
   while(r.nextCursor&&matches.length<500){r=await run({cursor:r.nextCursor,limit:50});matches.push(...r.matches);}
   let attached=matches.map(rt.attach),metadata={...r.metadata,searchEngine:'semantix-'+manifest.slug,revision:rt.revision};
   // No clear results: the products the merchant arranged in the dashboard for the fallback phrase replace the engine's
@@ -148,14 +163,14 @@ export function createTenantSearch({loadRows,checkMs=30000,liveRebuildMs=6048000
   // for paging. A failure keeps the engine's list.
   if(typeof request.merchandise==='function'){try{const engine=attached;attached=await request.merchandise(attached);
    // The boost orders products inside a relevance level, not over it; colour variants are spread out (relevance.mjs).
-   if(!metadata.curatedFallback)attached=orderResults(attached,engine,request.query,r.metadata?.correction?.to);}catch(e){metadata={...metadata,merchandiseError:e.message};}}
+   if(!metadata.curatedFallback)attached=orderResults(attached,engine,query,r.metadata?.correction?.to);}catch(e){metadata={...metadata,merchandiseError:e.message};}}
   const result={...r,matches:attached,total:attached.length,nextCursor:null,metadata};
   return sessions?createSessions(sessions).save(result,limit):{...result,matches:attached.slice(0,limit)};
  };
  // Suggestions while the shopper types: the same edition and live rows as search, answered from the index only.
  search.suggest=async({collection,moduleStore,query,limit,staff=false})=>{
   const rt=await current(collection,moduleStore);if(typeof rt.suggest!=='function')throw Error('Engine has no suggestions; export the module again');
-  const r=await rt.suggest(query,{limit,staff});let live=await stillSold(collection,r.matches,staff);
+  query=shopperQuery(query,rt.products);const r=await rt.suggest(query,{limit,staff});let live=await stillSold(collection,r.matches,staff);
   // Only when a removed product left a gap: more suggestions of the same query fill the end of the list.
   if(live.length<r.matches.length){const have=new Set(r.matches.map(p=>p.id)),more=(await rt.suggest(query,{limit:Math.min(limit*3,50),staff})).matches.filter(p=>!have.has(p.id));live=[...live,...await stillSold(collection,more,staff)];}
   return {...r,matches:live.slice(0,limit).map(rt.attach),revision:rt.revision};
