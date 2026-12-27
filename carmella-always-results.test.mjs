@@ -105,3 +105,24 @@ test('a query typed on the wrong keyboard layout, with a stray final ה or a los
  const tomato=createDraftRuntime({id:'carmella',url:'https://www.carmella.co.il/',platform:'woocommerce',catalog:{products:[row('a','עגבניה תמר'),row('b','עגבניה שרי'),row('c','עגבניות מגי'),row('d','מלפפון')]}},{number:1,profile:client});
  assert.ok((await tomato.suggest('עגבן')).matches.slice(0,3).every(p=>['a','b','c'].includes(p.id)));
 });
+
+test('a request nothing resembles answers with popular products of several departments, without asking the model again',async()=>{
+ let calls=0;const products=[...Array.from({length:20},(_,i)=>product('a'+String(i).padStart(2,'0'),{title:'ריגטוני '+i,categories:['פסטה'],tags:[],popularity:1})),...['פירות','ירקות','חלב'].flatMap((c,k)=>[1,2,3].map(i=>product(c+i,{title:c+' מוצר '+i,categories:[c],tags:[],popularity:100-k*10-i})))];
+ const search=createSearchService(products,profile(true),async()=>{calls++;return {data:{matches:[],alternatives:[]}};},{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['סימפוניה']},matches:[],total:0})});
+ const r=await search({query:'סימפוניה',limit:12}),ids=r.matches.map(p=>p.id);assert.deepEqual(ids,['פירות1','פירות2','ירקות1','ירקות2','חלב1','חלב2','a00','a01']);
+ assert.ok(r.matches.every(p=>p.matchQuality==='alternative'));assert.equal(r.metadata.popularFallback,true);assert.equal(r.metadata.fullMatch,false);
+ const before=calls;await search({query:'סימפוניה',limit:12});assert.equal(calls,before);
+});
+
+test('when the model finds nothing similar, products that only share a word are not offered; when it fails, they are',async()=>{
+ const products=[product('share',{title:'רוטב לבן חריף',categories:['רטבים'],tags:[]}),product('best',{title:'בננה',categories:['פירות'],tags:[],popularity:50})];
+ const run=generate=>createSearchService(products,profile(true),generate,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['שולחן','לבן']},matches:[],total:0})})({query:'שולחן לבן',limit:12});
+ assert.equal((await run(async()=>({data:{matches:[]}}))).matches[0].id,'best');assert.deepEqual((await run(unavailable)).matches.map(p=>p.id),['share']);
+});
+
+test('the alternatives the selector named in its own call are shown, without a second call',async()=>{
+ const stages=[],products=[product('cauliflower',{title:'כרובית',categories:['ירקות'],tags:[]}),product('best',{title:'בננה',categories:['פירות'],tags:[],popularity:50})];
+ const generate=async({stage})=>{stages.push(stage);return {data:stage==='interpret'?{intent:'ירק',categories:['ירקות'],terms:[],requirements:['רומנסקו'],maxPrice:null,minPrice:null,colors:[],finishes:[],tags:[],clarification:''}:{matches:[],alternatives:[{id:'cauliflower',reason:'ירק ממשפחת הכרוביים',missing:['רומנסקו']}]}};};
+ const r=await createSearchService(products,profile(true),generate,{lightweightRouter:false,expansion:'off',retrieve:()=>({status:'empty',plan:{terms:['רומנסקו']},matches:[],total:0})})({query:'רומנסקו',limit:12});
+ assert.equal(r.matches[0].id,'cauliflower');assert.equal(r.matches[0].alternativeReason,'ירק ממשפחת הכרוביים');assert.deepEqual(stages,['interpret','select']);
+});
