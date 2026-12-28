@@ -48,6 +48,7 @@ import {garminAssist, canonicalGarminQuery} from './tenants/garmin/assist.mjs';
 import {FOLLOWUP_PROMPT as GARMIN_FOLLOWUP_PROMPT, FOLLOWUP_SCHEMA as GARMIN_FOLLOWUP_SCHEMA, garminFollowups} from './tenants/garmin/followups.mjs';
 import {GUIDE_RULES, guideNote, guidesFor} from './tenants/garmin/blog.mjs';
 import {TOPICS as GARMIN_TOPICS, manualAnswer as garminManual} from './tenants/garmin/knowledge.mjs';
+import {yashaHome} from './tenants/yasha/home.mjs';
 import {alternativesWorthOpening, bookAbout, CLASSIFY_PROMPT, sameAuthor, conciergeRolloutOpen, isSteimatzky, shownBooks, soldOutNamed, soldOutPossible, steimatzkyConciergeInstructions, worthClassifying} from './tenants/steimatzky/concierge.mjs';
 import {buyable, GAME_DEPARTMENTS, IDENTIFY_PROMPT, IDENTIFY_SCHEMA, notCarriedOpening, similarGames, storeHoldsName} from './tenants/steimatzky/concierge-missing.mjs';
 import {namedInReply} from './tenants/steimatzky/concierge-cards.mjs';
@@ -3051,6 +3052,24 @@ export function mountConcierge(app, deps) {
     } catch (err) {
       console.warn("[CONCIERGE] decide failed:", err.message);
       return res.json({ open: false });
+    }
+  });
+
+  /**
+   * POST /concierge/home
+   *
+   * What the panel shows before a conversation: questions, products and
+   * searches, the store's leading ones or this session's own. No model call.
+   */
+  app.post("/concierge/home", async (req, res) => {
+    if (!requireConcierge(req, res)) return;
+    if (!isYasha(req.store)) return res.json({ ideas: [], products: { items: [] }, searches: { items: [] } });
+    try {
+      const client = await deps.getMongoClient();
+      return res.json(await yashaHome(client.db(req.store.dbName), browsingSession(req.body?.shopper, sanitizeId(req.body?.session_id)), req.body?.shopper, { products: req.store.products }));
+    } catch (err) {
+      console.warn("[CONCIERGE] home failed:", err.message);
+      return res.status(503).json({ error: "home_unavailable" });
     }
   });
 
