@@ -51,6 +51,7 @@ import {TOPICS as GARMIN_TOPICS, manualAnswer as garminManual} from './tenants/g
 import {alternativesWorthOpening, bookAbout, CLASSIFY_PROMPT, sameAuthor, conciergeRolloutOpen, isSteimatzky, shownBooks, soldOutNamed, soldOutPossible, steimatzkyConciergeInstructions, worthClassifying} from './tenants/steimatzky/concierge.mjs';
 import {buyable, GAME_DEPARTMENTS, IDENTIFY_PROMPT, IDENTIFY_SCHEMA, notCarriedOpening, similarGames, storeHoldsName} from './tenants/steimatzky/concierge-missing.mjs';
 import {namedInReply} from './tenants/steimatzky/concierge-cards.mjs';
+import {CLASSIFY_PROMPT as YASHA_CLASSIFY_PROMPT, decideYashaMoment, isYasha, rankAlike, rowsNamed, shopperContext, shopperNote, yashaConciergeInstructions} from './tenants/yasha/concierge.mjs';
 import {storePrice} from './tenants/steimatzky/pricing.mjs';
 import {createSalesRank, GAMES_OFFER, parseSaleQuery, saleBadgeValues, saleListing} from './tenants/steimatzky/sale.mjs';
 import {answeredOnScreen, bottleWords, budgetCap, CLASSIFY_PROMPT as MANOVINO_CLASSIFY_PROMPT, heldRows, isManoVino, manoVinoConciergeInstructions, namedRows, nextBudget, shopperGender, shopperTextsOf, shownIds, tidyManoVinoReply, withinBudget, worthDeciding} from './tenants/manovino/concierge.mjs';
@@ -69,7 +70,7 @@ const THINKING_LEVEL = { minimal: "MINIMAL", low: "LOW" }[EFFORT] || "MEDIUM";
 // against ~4 s. Earlier: Garmin MINIMAL left "lily" unanswered (01.11); Steimatzky on 3.5 Flash was ~13 s (05.11).
 export const CONCIERGE_LIVE_MODEL = "gemini-3.8-flash";
 export function conciergeModelConfig(store) {
-  if (isBeautics(store) || store?.dbName === "garmin" || isSteimatzky(store) || isManoVino(store)) return { model: CONCIERGE_LIVE_MODEL, thinkingLevel: "LOW" };
+  if (isBeautics(store) || store?.dbName === "garmin" || isSteimatzky(store) || isManoVino(store) || isYasha(store)) return { model: CONCIERGE_LIVE_MODEL, thinkingLevel: "LOW" };
   return { model: MODEL, thinkingLevel: THINKING_LEVEL };
 }
 const MAX_TOKENS = Number(process.env.CONCIERGE_MAX_TOKENS) || 8000;
@@ -531,6 +532,24 @@ async function garminCompatibleBands(asked, args, ctx) {
   };
 }
 
+// Yasha's collection has no Atlas search indexes: the store's own search module answers (deps.storeSearch, the engine
+// behind the results page), and rows named by the words of the query add what it leaves out, sold-out products included.
+async function yashaCandidates(ctx, query, { inStock }) {
+  const collection = await getCollection(ctx);
+  const [found, named] = await Promise.all([
+    ctx.deps.storeSearch ? ctx.deps.storeSearch(ctx.store, query, 40).catch((err) => { console.warn("[CONCIERGE] store search failed:", err.message); return null; }) : null,
+    rowsNamed(collection, query, { projection: PRODUCT_PROJECTION, limit: RETRIEVAL_POOL }),
+  ]);
+  const order = (found || []).map((p) => String(p.id));
+  const rows = order.length ? await collection.find({ id: { $in: order.flatMap((id) => [id, Number(id)]).filter((id) => id === id) } }, { projection: PRODUCT_PROJECTION }).toArray() : [];
+  const byId = new Map(rows.map((p) => [String(p.id), p]));
+  const listed = order.map((id) => byId.get(id)).filter(Boolean);
+  const extra = named.filter((p) => !byId.has(String(p.id)));
+  // Looking for sold-out products: the ones the query names come first.
+  const rowsFound = inStock ? [...listed, ...extra] : [...named, ...listed.filter((p) => !named.some((n) => String(n.id) === String(p.id)))];
+  return Object.assign(rowsFound, { closest: !named.length && found?.closest === true });
+}
+
 export async function searchCatalog(args, ctx) {
   args = withinBudget(args, ctx.budget);
   const inStock = args.in_stock !== false;
@@ -579,10 +598,11 @@ export async function searchCatalog(args, ctx) {
 
   if (query) {
     const [text, vector] = await Promise.all([
-      textCandidates(ctx, query, { inStock }),
-      vectorCandidates(ctx, query, { inStock }),
+      isYasha(ctx.store) ? yashaCandidates(ctx, query, { inStock }) : textCandidates(ctx, query, { inStock }),
+      isYasha(ctx.store) ? [] : vectorCandidates(ctx, query, { inStock }),
     ]);
-    lexicalMatches = text.length;
+    // Yasha: nothing answers the search, its module only showed the closest products.
+    lexicalMatches = text.closest ? 0 : text.length;
 
     // Weighted reciprocal rank fusion. Text outweighs vector because a lexical
     // hit on this catalog is a fact, while a vector hit is a similarity.
@@ -603,7 +623,7 @@ export async function searchCatalog(args, ctx) {
       .map(([key]) => byId.get(key));
     // A name holding every word of the search comes first: fusion with the vector list put "fēnix 8 47mm AMOLED"
     // above "fēnix 8 51mm Sapphire Solar" for "fēnix 8 Solar".
-    if (searchWords(query).length > 1) pool = [...pool.filter((p) => nameHoldsQuery(p.name, query)), ...pool.filter((p) => !nameHoldsQuery(p.name, query))];
+    if (searchWords(query).length > 1 && !isYasha(ctx.store)) pool = [...pool.filter((p) => nameHoldsQuery(p.name, query)), ...pool.filter((p) => !nameHoldsQuery(p.name, query))];
   } else {
     // Filter-only browsing: no free text, so go straight to Mongo.
     const collection = await getCollection(ctx);
@@ -924,6 +944,14 @@ async function findAlternatives(args, ctx) {
         { projection: { embedding: 1, name: 1, category: 1, price: 1, id: 1, description: 1, description1: 1 } }
       );
     }
+  }
+  // Yasha: no embeddings and no vector index; the same kind of product comes from the store's categories, name and price.
+  if (source && isYasha(ctx.store)) {
+    const rows = await collection.find({ hidden: { $ne: true }, stockStatus: "instock" }, { projection: PRODUCT_PROJECTION }).toArray();
+    const full = rows.find((p) => String(p.id) === String(source.id)) || await collection.findOne({ id: source.id }, { projection: PRODUCT_PROJECTION });
+    const cap = Number(args.price_max) > 0 ? Number(args.price_max) : Infinity;
+    const products = rankAlike(full || source, rows.filter((p) => offeredToShoppers(p) && Number(p.price) <= cap), limit).map((p) => forModel(shapeProduct(p)));
+    if (products.length) return { based_on: source.name || null, method: "same_kind", products };
   }
   // Products the daily syncs add, and every product that was sold out when the store was processed, carry
   // embedding: null (10.12: 139 of Garmin's 471 visible rows, 1,664 at Carmella, 527 at Beautics). The text
@@ -1327,7 +1355,7 @@ function extractProducts(result) {
 
 export function buildSystemPrompt(store) {
   const instructions = typeof store.conciergeInstructions === 'string' ? store.conciergeInstructions.trim() : '';
-  return buildBaseSystemPrompt(store) + beauticsConciergeInstructions(store) + steimatzkyConciergeInstructions(store) + (isSteimatzky(store) ? STEIMATZKY_RESPONSE_POLICY : "") + garminConciergeInstructions(store) + manoVinoConciergeInstructions(store) + (instructions ? `\n\n## הוראות נוספות של החנות\n${instructions}` : '');
+  return buildBaseSystemPrompt(store) + beauticsConciergeInstructions(store) + steimatzkyConciergeInstructions(store) + (isSteimatzky(store) ? STEIMATZKY_RESPONSE_POLICY : "") + garminConciergeInstructions(store) + manoVinoConciergeInstructions(store) + yashaConciergeInstructions(store) + (instructions ? `\n\n## הוראות נוספות של החנות\n${instructions}` : '');
 }
 
 function buildBaseSystemPrompt(store) {
@@ -1821,6 +1849,19 @@ export async function decideMoment({ query, visitor, repeats, shown, alternative
   return null;
 }
 
+/** Yasha's moments (tenants/yasha/concierge.mjs), asked as the results page loads. */
+function yashaMoment(query, visitor, ctx) {
+  return decideYashaMoment(query, {
+    rows: async (text) => rowsNamed(await getCollection(ctx), text),
+    classify: (text) => classifySearch(text, visitor, ctx.deps, {
+      tenant: "yasha", prompt: YASHA_CLASSIFY_PROMPT,
+      schema: { type: "object", properties: { advice: { type: "boolean" } }, required: ["advice"], additionalProperties: false },
+      read: (answer) => answer.advice === true,
+    }),
+    search: async (text) => (ctx.deps.storeSearch ? ctx.deps.storeSearch(ctx.store, text, 12).catch(() => null) : null),
+  });
+}
+
 /**
  * Mano Vino's moments, asked by manovino.co.il/AISearch/ once its results are on screen (shown = their ItemIDs, read
  * against the catalog for names and stock). A bottle the search names: sold out → out_of_stock, in stock but not on
@@ -2071,7 +2112,7 @@ export async function runAgent({ messages, ctx, onEvent, signal, modelClient, al
   let presentedProducts = alreadyPresented;
   // Garmin: a service question (a BuyMe voucher, a manual, when stock returns) is answered in words. Only a turn whose
   // model looked at no products may end without cards; an opening carries its prefetched search, so it never does.
-  const textOnlyAllowed = isGarmin(ctx.store) || isSteimatzky(ctx.store);
+  const textOnlyAllowed = isGarmin(ctx.store) || isSteimatzky(ctx.store) || isYasha(ctx.store);
   let lookedAtProducts = !!ctx.shown?.size;
   const stallMs = isGarmin(ctx.store) ? MODEL_STALL_MS : 0;
   let stalledBefore = false;
@@ -2564,6 +2605,15 @@ export async function prefetchOpeningSearch(trigger, ctx) {
         return { sold_out: { name: bottle.name, noun: "המוצר" }, same_region_and_price: sameStyle, similar: similar.products.filter((p) => !seen.has(p.product_id)) };
       }
     }
+    if (isYasha(ctx.store) && trigger.reason === "out_of_stock" && trigger.product_ids?.length) {
+      const id = trigger.product_ids[0];
+      const collection = await getCollection(ctx);
+      const [product, similar] = await Promise.all([
+        collection.findOne({ $or: [{ id }, { id: Number(id) }] }, { projection: { name: 1, stockStatus: 1, stock_status: 1 } }),
+        findAlternatives({ product_id: id, limit: 8 }, ctx),
+      ]);
+      if (product && !productInStock(product)) return { sold_out: { name: product.name, noun: "המוצר" }, similar: similar.products };
+    }
     // Garmin: what the shopper has on screen came from the store's search, which knows names this search does not
     // ("T2931" is the Descent T2 transmitter). Those go to the model first.
     const onScreen = isGarmin(ctx.store) && trigger.product_ids?.length
@@ -2990,11 +3040,11 @@ export function mountConcierge(app, deps) {
   app.post("/concierge/decide", async (req, res) => {
     if (!req.store) return res.status(401).json({ error: "Invalid or missing API key" });
     const visitor = sanitizeId(req.body?.session_id);
-    if (!(isSteimatzky(req.store) || isManoVino(req.store)) || !conciergeRolloutOpen(req.store, visitor)) return res.json({ open: false });
+    if (!(isSteimatzky(req.store) || isManoVino(req.store) || isYasha(req.store)) || !conciergeRolloutOpen(req.store, visitor)) return res.json({ open: false });
     try {
       const query = sanitizeShopperText(req.body?.query, 200);
       if (!query || query.length < 2) return res.json({ open: false });
-      const reason = isManoVino(req.store)
+      const reason = isYasha(req.store) ? await yashaMoment(query, visitor, { store: req.store, deps }) : isManoVino(req.store)
         ? await decideManoVinoMoment({ query, visitor, shown: req.body?.shown, idle: req.body?.idle === true, ctx: { store: req.store, deps } })
         : await decideMoment({ query, visitor, repeats: Number(req.body?.repeats) || 0, shown: shownBooks(req.body?.shown), alternatives: req.body?.alternatives === true, ctx: { store: req.store, deps } });
       return res.json(reason ? { open: true, trigger: { reason: reason.reason, query, product_ids: reason.product_ids } } : { open: false });
@@ -3226,6 +3276,10 @@ export function mountConcierge(app, deps) {
     if (guide && assist?.kind === "manual" && assist.pages.length === 1) assist = null;
     else if (assist?.textOnly) guide = null;
     const serviceOpening = !assist && opening && isGarmin(store) && looksLikeGarminServiceQuery(conversation.trigger?.query);
+    // Yasha: the customer behind this session, once per conversation. A failed read only costs the personal touch.
+    const whoNote = isYasha(store) && conversation.turns === 0
+      ? shopperNote(await deps.getMongoClient().then((client) => shopperContext(client.db(store.dbName), conversation.session_id, req.body?.shopper, { products: store.products }))
+        .catch((err) => { console.warn("[CONCIERGE] shopper context failed:", err.message); return null; }), { greeted: req.body?.shopper?.greeted === true }) : "";
     const prefetched = opening && !serviceOpening && !assist ? await prefetchOpeningSearch(conversation.trigger, { store, deps, budget }) : null;
     const userText = message || (compared ? comparisonRequest(compared) : null) || (opening ? (assist ? assistOpening(conversation.trigger.query, assist) : serviceOpening ? garminServiceOpening(conversation.trigger.query) : openingMessage(conversation.trigger, prefetched)) : null);
     if (!userText) return res.status(400).json({ error: "message_required" });
@@ -3243,7 +3297,8 @@ export function mountConcierge(app, deps) {
         + (guide ? `\n\n${guideBlock(guide)}` : "")
         + (carriedBudget ? `\n\n[מערכת: הלקוח ציין קודם בשיחה תקציב של עד ${budget} ₪, והוא עדיין בתוקף.]` : "")
         + (isManoVino(store) ? genderNote(shopperGender([...shopperTextsOf(conversation.messages), message])) : "")
-      : userText + (guide && opening ? `\n\n${guideBlock(guide)}` : "");
+        + whoNote
+      : userText + whoNote + (guide && opening ? `\n\n${guideBlock(guide)}` : "");
 
     conversation.messages.push({ role: "user", parts: [{ text: wrapped }] });
     conversation.turns += 1;

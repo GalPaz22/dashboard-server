@@ -21,6 +21,7 @@ import {mountExperimentPublication} from './experiment-publication.mjs';
 import {mountRulePublication} from './rule-publication.mjs';
 import { applyExperimentVariant, applyPermanentRules, recordSessionAlias } from './experiments-hook.mjs';
 import { mountConcierge, conciergeSearchTrigger } from './concierge.mjs';
+import { storeSearchThrough } from './tenants/yasha/store-search.mjs';
 import { mountVisitorProfiles } from './visitor-profiles.mjs';
 import { createGarminTaste } from './tenants/garmin/taste.mjs';
 import { linkSessionIdentity } from './session-identity.mjs';
@@ -3411,6 +3412,8 @@ const conciergeDeps = {
   getConciergeSettings: store => liveConciergeSettings(store, getMongoClient),
   getQueryEmbedding: (text) => getQueryEmbedding(text),
   getRedis: () => (redisClient && redisReady ? redisClient : null),
+  // The store's own search module, for a store whose collection has no Atlas search indexes (Yasha).
+  storeSearch: (store, query, limit) => storeSearchThrough(semantixTenants.search, store, query, limit),
 };
 const defaultConciergeTrigger=conciergeSearchTrigger(conciergeDeps);
 app.use((req,res,next)=>{
