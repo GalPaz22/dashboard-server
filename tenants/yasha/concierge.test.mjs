@@ -74,3 +74,14 @@ test('the store search answers through the middleware; off or failing rejects', 
   await assert.rejects(storeSearchThrough(async (q, s, next) => next(), {}, 'x'));
   await assert.rejects(storeSearchThrough(async (q, s) => s.status(503).json({ error: 'no' }), {}, 'x'), /no/);
 });
+
+test('a named visitor keeps the browsing session their account is tied to', async () => {
+  const {browsingSession} = await import('./concierge.mjs');
+  const {conciergeRolloutOpen} = await import('../steimatzky/concierge.mjs');
+  assert.equal(browsingSession({session: 'vis-browser-123456'}, 'vis-named-123456'), 'vis-browser-123456');
+  for (const page of [undefined, {}, {session: 'sess-1'}, {session: {$ne: 1}}]) assert.equal(browsingSession(page, 'vis-named-123456'), 'vis-named-123456');
+  const store = {dbName: 'yashas-wood', conciergeRollout: {visitors: ['vis-named-123456']}};
+  assert.equal(conciergeRolloutOpen(store, 'vis-named-123456'), true);
+  assert.equal(conciergeRolloutOpen(store, 'vis-browser-123456'), false);
+  assert.equal(conciergeRolloutOpen(store, undefined), false);
+});

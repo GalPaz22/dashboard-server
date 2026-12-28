@@ -51,7 +51,7 @@ import {TOPICS as GARMIN_TOPICS, manualAnswer as garminManual} from './tenants/g
 import {alternativesWorthOpening, bookAbout, CLASSIFY_PROMPT, sameAuthor, conciergeRolloutOpen, isSteimatzky, shownBooks, soldOutNamed, soldOutPossible, steimatzkyConciergeInstructions, worthClassifying} from './tenants/steimatzky/concierge.mjs';
 import {buyable, GAME_DEPARTMENTS, IDENTIFY_PROMPT, IDENTIFY_SCHEMA, notCarriedOpening, similarGames, storeHoldsName} from './tenants/steimatzky/concierge-missing.mjs';
 import {namedInReply} from './tenants/steimatzky/concierge-cards.mjs';
-import {CLASSIFY_PROMPT as YASHA_CLASSIFY_PROMPT, decideYashaMoment, isYasha, rankAlike, rowsNamed, shopperContext, shopperNote, yashaConciergeInstructions} from './tenants/yasha/concierge.mjs';
+import {browsingSession, CLASSIFY_PROMPT as YASHA_CLASSIFY_PROMPT, decideYashaMoment, isYasha, rankAlike, rowsNamed, shopperContext, shopperNote, yashaConciergeInstructions} from './tenants/yasha/concierge.mjs';
 import {storePrice} from './tenants/steimatzky/pricing.mjs';
 import {createSalesRank, GAMES_OFFER, parseSaleQuery, saleBadgeValues, saleListing} from './tenants/steimatzky/sale.mjs';
 import {answeredOnScreen, bottleWords, budgetCap, CLASSIFY_PROMPT as MANOVINO_CLASSIFY_PROMPT, heldRows, isManoVino, manoVinoConciergeInstructions, namedRows, nextBudget, shopperGender, shopperTextsOf, shownIds, tidyManoVinoReply, withinBudget, worthDeciding} from './tenants/manovino/concierge.mjs';
@@ -3278,7 +3278,7 @@ export function mountConcierge(app, deps) {
     const serviceOpening = !assist && opening && isGarmin(store) && looksLikeGarminServiceQuery(conversation.trigger?.query);
     // Yasha: the customer behind this session, once per conversation. A failed read only costs the personal touch.
     const whoNote = isYasha(store) && conversation.turns === 0
-      ? shopperNote(await deps.getMongoClient().then((client) => shopperContext(client.db(store.dbName), conversation.session_id, req.body?.shopper, { products: store.products }))
+      ? shopperNote(await deps.getMongoClient().then((client) => shopperContext(client.db(store.dbName), browsingSession(req.body?.shopper, conversation.session_id), req.body?.shopper, { products: store.products }))
         .catch((err) => { console.warn("[CONCIERGE] shopper context failed:", err.message); return null; }), { greeted: req.body?.shopper?.greeted === true }) : "";
     const prefetched = opening && !serviceOpening && !assist ? await prefetchOpeningSearch(conversation.trigger, { store, deps, budget }) : null;
     const userText = message || (compared ? comparisonRequest(compared) : null) || (opening ? (assist ? assistOpening(conversation.trigger.query, assist) : serviceOpening ? garminServiceOpening(conversation.trigger.query) : openingMessage(conversation.trigger, prefetched)) : null);

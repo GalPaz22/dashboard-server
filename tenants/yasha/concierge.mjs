@@ -113,6 +113,12 @@ export function rankAlike(source, rows, limit = 8) {
 const clean = (value, max) => String(value ?? '').replace(/[\u0000-\u001f<>`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 const ids = raw => [...new Set((Array.isArray(raw) ? raw : []).slice(0, 12).map(v => String(v ?? '')).filter(v => /^\d{1,12}$/.test(v)))];
 
+// While only named visitors see the concierge, session_id is that fixed id and the shopper's own browsing session, the
+// one their account and pages are tied to, arrives beside it.
+export function browsingSession(page, sessionId) {
+  return /^vis-[\w-]{8,180}$/.test(typeof page?.session === 'string' ? page.session : '') ? page.session : sessionId;
+}
+
 /**
  * Who is on the other side, from the store's own records: the customer tied to this browser session (signed-in account
  * or an order), what they bought, what they looked at, what is in the cart. The page only sends product ids; names come
