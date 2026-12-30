@@ -1,3 +1,4 @@
+import {FR170, TRIATHLON_NOTE} from './concierge-intent.mjs';
 // The store's spec sheets (WooCommerce attributes) are sometimes copied from another model or size. Found 26.11.2026:
 // every Venu 4 carries the Venu 3 45mm sheet, so the 41mm cards say "45x45x12", 1.4", 22mm band and "Venu 3 in the
 // box", and the concierge compared them as 45mm watches. Two layers:
@@ -54,6 +55,7 @@ export const verifiedFor = (name) => {
 
 /** The product as comparisons and spec answers should read it; `specNote` says what was done and why. */
 export function correctSheet(product) {
+  if (FR170.test(product?.name || '')) return {...product, attributes: (product.attributes || []).filter(a => !/טריאת|triath|מולטי.?ספורט|multisport|רב-ספורט/i.test(a.name || '')), specNote: TRIATHLON_NOTE};
   const attributes = product?.attributes || [];
   if (!attributes.length) return product;
   const verified = verifiedFor(product.name);

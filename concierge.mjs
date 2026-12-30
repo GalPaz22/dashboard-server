@@ -40,6 +40,7 @@ import {beauticsConciergeInstructions, beauticsTriggerDecision, isBeautics} from
 import {garminConciergeInstructions, garminServiceOpening, isGarmin, looksLikeGarminServiceQuery, looksLikeGarminSimpleQuery, looksLikeGarminSku, garminWatchBandQuery, GARMIN_WATCH_BAND_QUERY, GARMIN_OUTDOOR_WATCH, GARMIN_OUTDOOR_FAMILIES, pickGarminOutdoorWatches} from './tenants/garmin/concierge.mjs';
 import {PROOFREAD_PROMPT, proofreadReply} from './concierge-proofread.mjs';
 import {compareSpecs, specLines} from './concierge-compare.mjs';
+import {garminTurnIntent, allowsGarminProduct, WATCH_NAME, corrected170, TRIATHLON_NOTE} from './tenants/garmin/concierge-intent.mjs';
 import {correctDescription} from './tenants/garmin/spec-corrections.mjs';
 import {parseBandQuery, bandsFor, bandSpec, isWatchBand, describeBand} from './tenants/garmin/search-guard.mjs';
 import {identityForSession, linkSessionIdentity} from './session-identity.mjs';
@@ -365,7 +366,7 @@ async function getCollection(ctx) {
 
 // Steimatzky rows carry the list price; what the shopper pays during a campaign is in the format label. Every row the
 // concierge reads goes through here once, so cards, budgets and sorting all see the store's price.
-const storeDocs = (ctx, docs) => (isSteimatzky(ctx.store) ? docs.map((doc) => ({ ...doc, ...storePrice(doc) })) : docs);
+const storeDocs = (ctx, docs) => (isSteimatzky(ctx.store) ? docs.map((doc) => ({ ...doc, ...storePrice(doc) })) : isGarmin(ctx.store) ? docs.map(corrected170) : docs);
 
 /** Atlas text search — same "default" index the search endpoints use. */
 async function textCandidates(ctx, query, { inStock }) {
@@ -553,6 +554,8 @@ async function yashaCandidates(ctx, query, { inStock }) {
 
 export async function searchCatalog(args, ctx) {
   args = withinBudget(args, ctx.budget);
+  const watchIntent = ctx.garminIntent || garminTurnIntent(ctx);
+  if (watchIntent?.budget) args = withinBudget(args, watchIntent.budget);
   const inStock = args.in_stock !== false;
   const limit = Math.min(Math.max(Number(args.limit) || 12, 1), 25);
   const asked = typeof args.query === "string" ? args.query.trim() : "";
@@ -653,6 +656,15 @@ export async function searchCatalog(args, ctx) {
       .sort(sort).limit(RETRIEVAL_POOL).toArray());
   }
 
+  // A semantic/text pool may be entirely accessories. Read watch names directly before limiting;
+  // the 80-item pool and a low price sort must not crowd all watches out.
+  if (watchIntent) {
+    const collection = await getCollection(ctx);
+    const direct = storeDocs(ctx, await collection.find({hidden: {$ne: true}, name: {$regex: WATCH_NAME}, ...(watchIntent.budget ? {price: {$gt: 0, $lte: watchIntent.budget}} : {})}, {projection: PRODUCT_PROJECTION}).limit(1000).toArray());
+    const seen = new Set(pool.map(p => String(p.id)));
+    pool.push(...direct.filter(p => !seen.has(String(p.id))));
+    pool = pool.filter(p => allowsGarminProduct(p, watchIntent));
+  }
   let results = pool.filter((p) => offeredToShoppers(p) && passesPostFilters(p, args));
   if (isBeautics(ctx.store)) results = results.filter(p=>p.hidden!==true && ['ACTIVE','publish'].includes(p.status));
   if (isSteimatzky(ctx.store)) results = results.filter(p => p.hidden !== true && p.notInStore !== true && Number(p.price) > 0);
@@ -665,6 +677,7 @@ export async function searchCatalog(args, ctx) {
   // price sort keeps its own order).
   if (isGarmin(ctx.store) && (!args.sort || args.sort === "relevance")) results = rankGarmin(results, query, limit);
 
+  if (watchIntent?.running && (!args.sort || args.sort === 'relevance')) results.sort((a,b) => Number(/forerunner/i.test(b.name)) - Number(/forerunner/i.test(a.name)));
   const products = results.slice(0, limit).map((p) => forModel(shapeProduct(p)));
   // Garmin: a search naming a sold-out model ("Enduro 4") found in-stock rows only through their descriptions ("enduro
   // riding" bike computers), and the model then called Enduro available. Name the sold-out model and bring its own kind.
@@ -1045,6 +1058,7 @@ export async function presentProducts(args, ctx, {partial = false} = {}) {
   const byId = new Map();
   const soldOut = [];
   for (const doc of docs) {
+    if (!allowsGarminProduct(doc, ctx.garminIntent || garminTurnIntent(ctx))) continue;
     if (!offeredToShoppers(doc) || (isSteimatzky(ctx.store) && doc.notInStore === true)) continue;
     const shaped = shapeProduct(doc);
     // Garmin: a sold-out model the shopper asked about is still the answer; its card says it is sold out (05.12 user:
@@ -1303,7 +1317,7 @@ function unsentLinks(ctx) {
 async function garminRows(ctx, filter, extra = {}) {
   const collection = await getCollection(ctx);
   const rows = await collection.find({ ...filter, hidden: { $ne: true } }, { projection: { ...PRODUCT_PROJECTION, date_created: 1, ...extra } }).limit(400).toArray();
-  return rows.filter(offeredToShoppers);
+  return storeDocs(ctx, rows.filter(offeredToShoppers));
 }
 
 /** The store's facts and products for what the shopper just typed, or null when the ordinary search should answer. */
@@ -1356,7 +1370,7 @@ function extractProducts(result) {
 
 export function buildSystemPrompt(store) {
   const instructions = typeof store.conciergeInstructions === 'string' ? store.conciergeInstructions.trim() : '';
-  return buildBaseSystemPrompt(store) + beauticsConciergeInstructions(store) + steimatzkyConciergeInstructions(store) + (isSteimatzky(store) ? STEIMATZKY_RESPONSE_POLICY : "") + garminConciergeInstructions(store) + manoVinoConciergeInstructions(store) + yashaConciergeInstructions(store) + (instructions ? `\n\n## הוראות נוספות של החנות\n${instructions}` : '');
+  return buildBaseSystemPrompt(store) + beauticsConciergeInstructions(store) + steimatzkyConciergeInstructions(store) + (isSteimatzky(store) ? STEIMATZKY_RESPONSE_POLICY : "") + garminConciergeInstructions(store) + (isGarmin(store) ? "\n" + TRIATHLON_NOTE : "") + manoVinoConciergeInstructions(store) + yashaConciergeInstructions(store) + (instructions ? `\n\n## הוראות נוספות של החנות\n${instructions}` : '');
 }
 
 function buildBaseSystemPrompt(store) {
@@ -2025,6 +2039,7 @@ function rememberShown(ctx, result) {
   ctx.shown ||= new Map();
   // Steimatzky's sold-out opening carries same_author and similar instead of products.
   for (const p of [...asArray(result?.part_number_match), ...(isGarmin(ctx.store) ? asArray(result?.sold_out_model).concat(asArray(result?.sold_out_named)) : []), ...asArray(result?.same_model_in_stock), ...asArray(result?.alternatives), ...asArray(result?.same_author), ...asArray(result?.similar), ...asArray(result?.products), ...(result?.product ? [result.product] : [])]) {
+    if (!allowsGarminProduct(p, ctx.garminIntent || garminTurnIntent(ctx))) continue;
     if (p?.product_id && (p.in_stock !== false || isGarmin(ctx.store)) && !ctx.shown.has(String(p.product_id))) ctx.shown.set(String(p.product_id), { product_id: String(p.product_id), name: p.name, price: p.price });
   }
 }
@@ -2101,6 +2116,14 @@ export async function runAgent({ messages, ctx, onEvent, signal, modelClient, al
       onEvent({type: "done", usage, model: conciergeModelConfig(ctx.store).model});
       return {stopped: "requested_title_only", usage};
     }
+  }
+  ctx.garminIntent = garminTurnIntent(ctx, messages);
+  if (ctx.garminIntent) {
+    // Discard prefetched accessories and seed the fallback even if the first model request fails.
+    ctx.shown = new Map([...(ctx.shown || [])].filter(([,p]) => allowsGarminProduct(p, ctx.garminIntent)));
+    const seed = await searchCatalog({query: ctx.garminIntent.named ? ctx.garminIntent.named.join(' ') : ctx.garminIntent.running ? 'Forerunner' : ctx.garminIntent.solar ? 'Solar' : 'שעון', limit: 12, sort: 'price_asc', plain: true}, ctx);
+    rememberShown(ctx, seed);
+    messages.push({role: 'user', parts: [{text: 'נתוני קטלוג מאומתים לבקשת השעון הנוכחית: ' + JSON.stringify(seed) + '\n' + TRIATHLON_NOTE}]});
   }
   const client = modelClient || getGemini();
   const { model, thinkingLevel } = conciergeModelConfig(ctx.store);
@@ -2188,7 +2211,12 @@ export async function runAgent({ messages, ctx, onEvent, signal, modelClient, al
       if (runaway) break;
     }
     } catch (err) {
-      if (!stalled || signal?.aborted) throw err;
+      if (signal?.aborted) throw err;
+      if (!stalled) {
+        if (!ctx.garminIntent) throw err;
+        // A provider failure still goes through the same validated product selection below.
+        break;
+      }
     } finally {
       clearTimeout(stallTimer);
     }
@@ -2322,7 +2350,10 @@ export async function runAgent({ messages, ctx, onEvent, signal, modelClient, al
     // "These are what I found" over an empty panel (Steimatzky replay 09.11) is worse than saying it didn't work.
     if (extractProducts(auto.value).length) {
       onEvent({ type: "text_reset" });
-      onEvent({ type: "text", text: "אלה המוצרים שמצאתי שמתאימים לבקשה." });
+      const selected = extractProducts(auto.value);
+      const reply = 'אלה השעונים שמצאתי שמתאימים לבקשה: ' + selected.map(p => `${p.name} — ${p.price} ₪`).join('; ');
+      if (ctx.garminIntent) messages.push({role: 'model', parts: [{text: reply}]});
+      onEvent({ type: "text", text: ctx.garminIntent ? reply : "אלה המוצרים שמצאתי שמתאימים לבקשה." });
       onEvent({ type: "done", usage, model });
       return { stopped: "max_rounds_fallback", usage };
     }
@@ -3331,7 +3362,7 @@ export function mountConcierge(app, deps) {
       ctx.textOnly = assist.textOnly;
       if (assist.kind === "narrow" && !assist.noteOnly) ctx.narrowed = assist.products;
     }
-    if (guide) addLinks(ctx, guide.pages);
+    if (guide && !garminTurnIntent(ctx)) addLinks(ctx, guide.pages);
     if (compared) { ctx.comparison = compareCtx.comparison; rememberShown(ctx, { products: ctx.comparison.products }); }
     const signal = { aborted: false, onAbort: null };
     const recorder = createTurnRecorder({ message: typed || (compared ? `השווה: ${compared.compared.map((p) => p.name).join(" מול ")}` : ""), opening, trigger: conversation.trigger });
